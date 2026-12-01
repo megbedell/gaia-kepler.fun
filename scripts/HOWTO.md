@@ -1,6 +1,6 @@
 ## gaia-kepler.fun
 
-### how I made these matches
+### how I made these matches: DR3
 
 I've gone through a few iterations of cross-match techniques.
 
@@ -102,3 +102,111 @@ The combine step (formerly `build_tables_w_dist.make_full_tables`) is now part o
 The NASA Exoplanet Archive does include its own Gaia cross-match for the confirmed 
 planets table. I rename these to `gaia_dr3_id_nasa` and `gaia_dr2_id_nasa` to make
 the provenance clear.
+
+---
+
+### how I made the matches: DR4
+
+The methodology for the DR4 cross-matching is similar, but the actual contents of the 
+cross-match changed with the influx of new ancillary data products (and the absence, at least so far, 
+of Bailer-Jones distances). I (and Claude) wrote a new script, `dr4_match.py`, to 
+handle all the DR4-specific data products.
+
+The `dr4_match.py` pipeline writes a minimal format
+(IDs, positions, magnitudes, match quality, and pointers to other DR4 data
+products) rather than the full Gaia data model, and it has no Bailer-Jones
+distances. Usage mirrors `generate_xmatch.py`:
+```
+python dr4_match.py --catalog exoplanets
+python dr4_match.py --catalog kepler --login
+python dr4_match.py --catalog k2 --login --skip-existing
+python dr4_match.py --catalog kepler --steps combine      # reuse the archive queries
+python dr4_match.py --catalog kepler --dry-run            # print the ADQL and exit
+```
+
+#### the steps (`--steps targets gaia allsource ancillary validation combine`)
+
+1. `targets`: download the target list from the NASA Exoplanet Archive (Kepler
+   stellar, K2 targets, or `pscomppars`).
+2. `gaia`: cone search of `gaia_source` around every target (30" for Kepler/K2,
+   10" for exoplanets). Only the needed columns are selected; DR4 has no
+   `gaia_source_lite`.
+3. `allsource`: 10" cone search of `all_source_astrometry` +
+   `all_source_photometry`, which also hold the faint and low-quality sources
+   left out of `gaia_source`. Used only for the contamination estimate.
+4. `ancillary`: for every DR4 source in the match tables, look up which other
+   data products exist (`all_source_flags`, the NSS tables, `vari_summary`,
+   `rvs_two_body_orbit`, and `gaia_exoplanet_candidates` if it is published).
+5. `validation`: look up DR4's own DR3 (`dr3_neighbourhood`) and 2MASS
+   (`tmass_psc_xsc_best_neighbour`) counterparts of the 1to1 sources, for the
+   debug table only.
+6. `combine`: compute separations, choose the one-to-one matches, and write
+   the products.
+
+#### match criteria / quality
+
+- **Epochs.** DR4 positions are at J2017.5. Each Gaia position is moved along its
+  proper motion to the catalog epoch before computing the separation: J2000 for
+  KIC/EPIC, J2015.5 for NExScI (`pm_corrected` records whether a proper motion was
+  available).
+- **One-to-one.** Per target, adopt the nearest `gaia_source` source within the
+  match radius (4" Kepler/K2, 1" exoplanets) whose G agrees with the catalog
+  magnitude (`kepmag`, `k2_kepmag`, or `sy_vmag`) to within 2 mag. If two targets
+  claim the same source, the nearer keeps it and is flagged `contested` (checked
+  per host star, so multi-planet systems are not affected). Blends are kept, not
+  dropped, and RUWE is not used.
+- **Contamination.** The fraction of G flux within 4" of the target that is not
+  from the matched source, summed over `all_source` neighbours (excluding
+  duplicates and spurious sources, `quality_flag` bits 3 and 4).
+
+#### outputs
+
+All files go under `--data-dir` (default `../data/`):
+
+| File | Contents |
+|---|---|
+| `<cat>_dr4_20arcsec.fits`, `_4arcsec.fits` | all target / Gaia pairs within 20" or 4" (Kepler/K2 only) |
+| `<cat>_dr4_1arcsec.fits` | all pairs within 1" |
+| `<cat>_dr4_1to1.fits` | one vetted DR4 source per target |
+| `<cat>_dr4_debug.fits` | validation checks of the 1to1 matches (not for users) |
+
+The intermediate files are `<cat>_dr4_targets.ecsv`, `_gaia_source_cone.fits`,
+`_all_source_cone.fits`, `_ancillary.fits`, `_dr3_neighbourhood.fits`, and (Kepler/K2)
+`_tmass_psc_xsc_best_neighbour.fits`.
+
+Every column carries a description in the FITS header. Beyond the IDs, positions,
+magnitudes and match quality (`ang_dist`, `mag_diff`, `n_gaia_1arcsec`,
+`n_gaia_4arcsec`, plus `in_1to1` in the radius tables and `contamination` /
+`contested` in the 1to1 table), the tables report which other DR4 products exist
+for each source:
+
+- flags from `all_source_flags`: `non_single_star` (bitmask), `has_rvs` and
+  `has_epoch_rvs` (0-3 signal level), and `has_epoch_rv`, `has_xp`,
+  `has_epoch_xp`, `has_epoch_photometry`, `has_epoch_astrometry`,
+  `has_epoch_image`, `has_residual_image`, `has_mcmc_gspphot`;
+- `nss_tables`, `ap_tables`, `vari_tables`: comma-separated lists of the NSS,
+  astrophysical-parameter and variability tables containing the source (e.g.
+  `"two_body_orbit,masses"`), to show where to look next. `vari_tables` lists the
+  type-specific tables plus `classifier_result`;
+- `nss_solution_types`, `has_rvs_orbit`, `has_vari`, and the `nss_masses`
+  probabilities `exoplanet_candidate_hrd_proba` (companion below 20 Jupiter
+  masses) and `lowmass_candidate_hrd_proba` (below 80 Jupiter masses);
+- `in_exoplanet_candidates`, present only if `gaia_exoplanet_candidates` was
+  available (FITS has no null boolean).
+
+#### debug checks
+
+`<cat>_dr4_debug.fits` collects various checks of the 1to1 matches:
+
+- `contamination` vs `contamination_gs` (the same estimate from `gaia_source`
+  alone), with `contam_discrepant` where they differ by more than 0.1;
+- `dr3_check_nasa` (exoplanets): DR4's DR3 counterpart vs NASA's listed
+  `gaia_dr3_id`;
+- `dr3_check_previous`: DR4's DR3 counterpart vs our previous DR3 1to1 match,
+  read from `<cat>_dr3_1to1.fits` if it exists;
+- `tmass_check` (Kepler/K2): DR4's 2MASS best neighbour vs the KIC/EPIC 2MASS
+  designation.
+
+Each check is `agree`, `disagree`, `no_match` (no counterpart on our side) or
+`no_reference` (nothing to compare against). A summary of the checks and of the
+contamination comparison is printed at the end of `combine`.
