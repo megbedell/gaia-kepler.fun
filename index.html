@@ -129,8 +129,8 @@
 				-->
         <div class="col-lg-12 text-center">
 		<p class="mb-4">
-			<b>DOWNLOAD DATA:</b> <a href="https://www.dropbox.com/s/g5vxiq51tf5akzv/kepler_dr3_20arcsec.fits?dl=0">FITS (20" search radius)</a>, <a href="https://www.dropbox.com/s/wzpif61yb6mlend/kepler_dr3_4arcsec.fits?dl=0">FITS (4" search radius)</a>, 
-			<a href="https://www.dropbox.com/s/kdbeok7a4forca3/kepler_dr3_1arcsec.fits?dl=0">FITS (1" search radius)</a>, <a href="https://www.dropbox.com/s/pk5cgwjxanczn6b/kepler_dr3_good.fits?dl=0">FITS (one-to-one match)</a>
+			<b>DOWNLOAD DATA:</b> <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/kepler_dr3_20arcsec.fits">FITS (20" search radius)</a>, <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/kepler_dr3_4arcsec.fits">FITS (4" search radius)</a>, 
+			<a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/kepler_dr3_1arcsec.fits">FITS (1" search radius)</a>, <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/kepler_dr3_good.fits">FITS (one-to-one match)</a>
 		</p>
 		<p class="mb-4">
 			This is a cross-match with the NASA Exoplanet Archive <code>q1_q17_dr25_stellar</code> catalog consisting of all stellar targets with long-cadence observations from <i>Kepler</i>; see <a href='https://exoplanetarchive.ipac.caltech.edu/docs/API_keplerstellar_columns.html'>here</a> for detailed descriptions of the KIC data columns. For descriptions of the <i>Gaia</i> columns see <a href="https://gea.esac.esa.int/archive/documentation/GDR3/Gaia_archive/chap_datamodel/sec_dm_main_source_catalogue/ssec_dm_gaia_source.html">here</a>.		</p>
@@ -152,14 +152,14 @@
         You can still download the old DR2 cross-matches (versioned to 09/04/2019) here:
 
         <p class="mb-4">
-          <b>KEPLER:</b> <a href="https://www.dropbox.com/s/dldnwm6sr5tv586/kepler_dr2_20arcsec.fits?dl=0">FITS (20" search radius)</a>, <a href="https://www.dropbox.com/s/v070hmvhm2ezjax/kepler_dr2_4arcsec.fits?dl=0">FITS (4" search radius)</a>, 
-          <a href="https://www.dropbox.com/s/xo1n12fxzgzybny/kepler_dr2_1arcsec.fits?dl=0">FITS (1" search radius)</a>
+          <b>KEPLER:</b> <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/kepler_dr2_20arcsec.fits">FITS (20" search radius)</a>, <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/kepler_dr2_4arcsec.fits">FITS (4" search radius)</a>, 
+          <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/kepler_dr2_1arcsec.fits">FITS (1" search radius)</a>
         </p>
         <p class="mb-4">
-          <b>K2:</b> <a href="https://www.dropbox.com/s/a92sh46a9we2kzd/k2_dr2_20arcsec.fits?dl=0">FITS (20" search radius)</a>, <a href="https://www.dropbox.com/s/ahrunxv1jxzkolr/k2_dr2_4arcsec.fits?dl=0">FITS (4" search radius)</a>, <a href="https://www.dropbox.com/s/pf1bw7xcnk61p73/k2_dr2_1arcsec.fits?dl=0">FITS (1" search radius)</a>
+          <b>K2:</b> <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/k2_dr2_20arcsec.fits">FITS (20" search radius)</a>, <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/k2_dr2_4arcsec.fits">FITS (4" search radius)</a>, <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/k2_dr2_1arcsec.fits">FITS (1" search radius)</a>
         </p>    
 		<p class="mb-4">
-			<b>CONFIRMED PLANETS:</b> <a href="https://www.dropbox.com/s/idu1cyg2y9zfysj/exoplanets_dr2_1arcsec.fits?dl=0">FITS (1" search radius)</a>
+			<b>CONFIRMED PLANETS:</b> <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/exoplanets_dr2_1arcsec.fits">FITS (1" search radius)</a>
 		</p>
         </div>
       </div>
@@ -207,7 +207,7 @@
         <div class="col-lg-12 text-center">
           <p class="mb-4">
             <b>Why does a KIC have multiple Gaia matches?</b>
-            Gaia has significantly higher angular resolution and goes to fainter magnitudes than Kepler. This means that often what appears as a single point source in Kepler is resolved into multiple sources in Gaia. Multiple matches are a feature, not a bug!
+            Gaia has significantly higher angular resolution and goes to fainter magnitudes than Kepler. This means that sometimes what appears as a single point source in Kepler is resolved into multiple sources in Gaia. Multiple matches are a feature, not a bug!
           </p>
           <p class="mb-4">
             <b>Why does a Gaia source have multiple KIC matches?</b>
@@ -225,7 +225,11 @@
           <p class="mb-4">
             <b>Why is there Gaia information missing from this table?</b>
             The Gaia columns included in this cross-match are limited to the <code>gaia_source_lite</code> catalog. If you want more information or some auxilary data (e.g. RVS or XP spectra), currently you'll need to save the source IDs that you want and query <a href="https://gea.esac.esa.int/archive/">the Gaia archive</a> for them.
-          </p>        
+          </p>   
+          <p class="mb-4">
+            <b>What about a TESS crossmatch?</b>
+            The TESS catalog is built on Gaia DR2, so cross-matching is simpler than it is for Kepler/K2! A TIC DR3 cross-match was made by <a href="https://arxiv.org/abs/2603.28850">Hardegree-Ullman et al. (2026)</a> using the Gaia DR2-DR3 official match catalog, and can be downloaded from <a href="https://exofop.ipac.caltech.edu/tess/gaiadr3_tic_crossmatch.php">ExoFOP</a>.
+          </p>     
       </section>
 
     <section id="info">
@@ -244,7 +248,7 @@ the institutions participating in the <i>Gaia</i> Multilateral Agreement.</p>
 			<p class="mb-4">We use the <a href='https://arxiv.org/abs/1801.02634'>astropy</a> python package for processing.</p>
 			<p class="mb-4">This project was developed in part at the Gaia F&ecirc;te, held at the Flatiron institute Center for Computational Astrophysics in 2022 June.</p>      
       <p class="mb-4">Feel free to use these data as you wish, but please be sure to cite the relevant <i>Gaia</i> and/or <i>Kepler</i> catalog papers in any resulting publications. Should you wish to acknowledge this website, here is a suggested wording: <i>"This work made use of the gaia-kepler.fun crossmatch database created by Megan Bedell."</i></p>
-            <p class="mb-4">Questions? Complaints? Compliments? <a href="mailto:mbedell@flatironinstitute.org">Email</a> or <a href="https://www.twitter.com/meg_bedell">tweet</a> me!</p>
+            <p class="mb-4">Questions? Complaints? Compliments? <a href="mailto:mbedell@flatironinstitute.org">Email</a> me!</p>
             <p class="mb-4">Thanks for reading this. <a href="https://openpuppies.com">Here, have a puppy.</a></p>
           </div>
         </div>
