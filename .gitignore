@@ -1,5 +1,6 @@
 *.csv
 *.fits
+*.fits.gz
 *.txt
 .DS_Store
 */.DS_Store
