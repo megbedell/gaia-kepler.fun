@@ -94,7 +94,7 @@
         <div class="row">
           <div class="col-lg-8 mx-auto text-center">
 			<p class="text-faded mb-4"><b>This website provides</b> cross-matched catalogs of <i>Gaia</i> data for stars observed by <i>Kepler</i>/<i>K2</i>.</p>
-			<p class="text-faded mb-4"><h2><strong>197,678</strong></h2> <i>Kepler</i> targets currently have <i>Gaia</i> matches as of DR3.</p>
+			<p class="text-faded mb-4"><h2><strong>198,057</strong></h2> <i>Kepler</i> targets currently have <i>Gaia</i> matches as of DR4.</p>
 			<p class="text-faded mb-4">Scroll down to download the data as binary FITS tables ready to be read by <a href='http://www.astropy.org/'>Astropy</a>.</p>
 			<p class="text-faded mb-4">Website made by <a href='http://bedell.space'>Megan Bedell</a> (Flatiron Institute).</p>
           </div>
@@ -112,7 +112,7 @@
 			  <p class="mb-4">
 				 Here's a color-magnitude diagram for all KIC objects with Gaia G < 18 and parallax > 0.1 milliarcseconds. Fainter stars may have less reliable parallaxes. Stars with candidate planets are blue, stars with confirmed planets are red, and all stars with no known planets are black. 
 			  </p>
-		  <img class="img-fluid" src="img/colormag_kepler_dr3.png" alt=""></img>
+		  <img class="img-fluid" src="img/colormag_kepler_dr4.png" alt=""></img>
 	  	  </div>
 			<!--
 			<p class="mb-4">
@@ -129,11 +129,12 @@
 				-->
         <div class="col-lg-12 text-center">
 		<p class="mb-4">
-			<b>DOWNLOAD DATA:</b> <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/kepler_dr3_20arcsec.fits">FITS (20" search radius)</a>, <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/kepler_dr3_4arcsec.fits">FITS (4" search radius)</a>, 
-			<a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/kepler_dr3_1arcsec.fits">FITS (1" search radius)</a>, <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/kepler_dr3_good.fits">FITS (one-to-one match)</a>
+			<b>DOWNLOAD DATA:</b> <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/kepler_dr4_20arcsec.fits">FITS (20" search radius)</a>, <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/kepler_dr4_4arcsec.fits">FITS (4" search radius)</a>, 
+			<a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/kepler_dr4_1arcsec.fits">FITS (1" search radius)</a>, <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/kepler_dr4_1to1.fits">FITS (one-to-one match)</a>
 		</p>
 		<p class="mb-4">
-			This is a cross-match with the NASA Exoplanet Archive <code>q1_q17_dr25_stellar</code> catalog consisting of all stellar targets with long-cadence observations from <i>Kepler</i>; see <a href='https://exoplanetarchive.ipac.caltech.edu/docs/API_keplerstellar_columns.html'>here</a> for detailed descriptions of the KIC data columns. For descriptions of the <i>Gaia</i> columns see <a href="https://gea.esac.esa.int/archive/documentation/GDR3/Gaia_archive/chap_datamodel/sec_dm_main_source_catalogue/ssec_dm_gaia_source.html">here</a>.		</p>
+			This is a cross-match with the NASA Exoplanet Archive <code>q1_q17_dr25_stellar</code> catalog consisting of all stellar targets with long-cadence observations from <i>Kepler</i>; see <a href='https://exoplanetarchive.ipac.caltech.edu/docs/API_keplerstellar_columns.html'>here</a> for detailed descriptions of the KIC data columns. Short descriptions of the other columns introduced by the Gaia cross-match are included in the FITS file, and more verbose documentation is coming soon.
+		</p>
         </div>
       </div>
   	</div>
@@ -146,10 +147,16 @@
             <h2 class="section-heading">UPDATE HISTORY</h2>
             <hr class="my-4">
 		  <div class="col-lg-12 text-center">
-        This cross-match was last updated on June 15, 2022 to include Gaia DR3. 
-        At this point, the K2 and "confirmed exoplanets" tables were phased out, since the NASA Exoplanet Archive tables already include a Gaia cross-match.
+        For continuity purposes, you can download previous versions of this crossmatch here!
+		
+		Download the DR3 cross-matches (versioned to 06/15/2022) here:
+        <p class="mb-4">
+          <b>KEPLER:</b> <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/kepler_dr3_20arcsec.fits">FITS (20" search radius)</a>, <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/kepler_dr3_4arcsec.fits">FITS (4" search radius)</a>, 
+          <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/kepler_dr3_1arcsec.fits">FITS (1" search radius)</a>, <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/kepler_dr3_good.fits">FITS (one-to-one match)</a>
+        </p>
+		
 
-        You can still download the old DR2 cross-matches (versioned to 09/04/2019) here:
+        Download the DR2 cross-matches (versioned to 09/04/2019) here:
 
         <p class="mb-4">
           <b>KEPLER:</b> <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/kepler_dr2_20arcsec.fits">FITS (20" search radius)</a>, <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/kepler_dr2_4arcsec.fits">FITS (4" search radius)</a>, 
@@ -173,7 +180,7 @@
 	            <hr class="my-4">
         <div class="col-lg-12 text-center">
 			<p class="mb-4">
-				First download whichever data set you wish by clicking on the appropriate FITS file above and downloading from Dropbox. Depending on your use case, you may wish to download the query results using a 4 or 20 arcsecond search radius around the <i>Kepler</i>/<i>K2</i> coordinates (to ensure that multiple sources falling within the same <i>Kepler</i> pixel or multi-pixel aperture are included) or using a 1 arcsecond search radius (to limit matches to the most likely <i>Gaia</i> counterpart to the <i>Kepler</i>/<i>K2</i> catalog source).
+				First download whichever data set you wish by selecting the appropriate FITS file above.
 			</p>
 		<p class="mb-4">
 			To load the data quickly in python:<br>
@@ -190,7 +197,10 @@
 		</p>
 		<p class="mb-4">
 			You can also export the table in <a href='http://docs.astropy.org/en/stable/api/astropy.table.Table.html#astropy.table.Table.write'>a variety of alternative formats</a> with the <code>data.write()</code> function or convert it to a pandas dataframe as <code>data.to_pandas()</code>.
-		</p>		
+		</p>	
+		<p class="mb-4">
+			If the information you want isn't included in the cross-match table, you may need to save the ID(s) of the sources you're interested in and query the NASA Exoplanet Archive or the Gaia Archive for further columns.
+		</p>	
         </div>
 	          </div>
 	        </div>
@@ -246,7 +256,7 @@ for the DPAC has been provided by national institutions, in particular
 the institutions participating in the <i>Gaia</i> Multilateral Agreement.</p>
 			<p class="mb-4">Data on this website also come from the <i>Kepler</i> mission, funding for which is provided by the NASA Science Mission directorate. Access to these catalogs was provided by the <a href="https://exoplanetarchive.ipac.caltech.edu">NASA Exoplanet Archive</a>, which is operated by the California Institute of Technology, under contract with the National Aeronautics and Space Administration under the Exoplanet Exploration Program.</p>
 			<p class="mb-4">We use the <a href='https://arxiv.org/abs/1801.02634'>astropy</a> python package for processing.</p>
-			<p class="mb-4">This project was developed in part at the Gaia F&ecirc;te, held at the Flatiron institute Center for Computational Astrophysics in 2022 June.</p>      
+			<p class="mb-4">This project was developed in part at the Gaia F&ecirc;te, held at the Flatiron Institute Center for Computational Astrophysics in 2022 June, and at the Gaia Relay, held at the Flatiron Institute Center for Computational Astrophysics in 2026 December.</p>      
       <p class="mb-4">Feel free to use these data as you wish, but please be sure to cite the relevant <i>Gaia</i> and/or <i>Kepler</i> catalog papers in any resulting publications. Should you wish to acknowledge this website, here is a suggested wording: <i>"This work made use of the gaia-kepler.fun crossmatch database created by Megan Bedell."</i></p>
             <p class="mb-4">Questions? Complaints? Compliments? <a href="mailto:mbedell@flatironinstitute.org">Email</a> me!</p>
             <p class="mb-4">Thanks for reading this. <a href="https://openpuppies.com">Here, have a puppy.</a></p>
