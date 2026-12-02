@@ -91,13 +91,24 @@ CATALOGS = {
         tmass_col='tm_designation',
         ra_col='ra_kic', dec_col='dec_kic', mag_col='kepmag',
         epoch=2000.0, cone_radius=30.0, match_radius=4.0,
-        radii=[20.0, 4.0, 1.0]),
+        radii=[20.0, 4.0, 1.0],
+        # see `select_one_to_one`: beyond this, several candidates are
+        # decided by the 2MASS position
+        tmass_sep=3.0),
     'k2': dict(
         id_col='epic_number', host_col='epic_number', other_id_cols=['tm_name'],
         tmass_col='tm_name',
         ra_col='ra_epic', dec_col='dec_epic', mag_col='k2_kepmag',
         epoch=2000.0, cone_radius=30.0, match_radius=4.0,
-        radii=[20.0, 4.0, 1.0]),
+        radii=[20.0, 4.0, 1.0],
+        # as for kepler; EPIC positions are less reliable than KIC ones
+        tmass_sep=2.0,
+        # see the exoplanets entry; hosts are EPIC numbers (as strings)
+        manual_matches={
+            # TRAPPIST-1: the EPIC Kp (12.9) is far too bright for this M8
+            # dwarf (G = 15.6), so the magnitude check fails
+            '246199087': 2635476908753563008,
+        }),
     'exoplanets': dict(
         id_col='pl_name', host_col='hostname', tmass_col=None,
         other_id_cols=['hostname', 'tic_id', 'gaia_dr3_id_nasa',
@@ -130,7 +141,27 @@ CATALOGS = {
 RELEASE = dict(tag='dr4', name='DR4', epoch=2017.5)
 
 CONTAM_RADIUS = 4.0       # arcsec; ~1 Kepler pixel
+#: arcsec; apertures (centred on the target's catalog position) of the
+#: contamination_<r>arcsec columns
+CONTAM_RADII = (1.0, CONTAM_RADIUS, 20.0)
 MAX_MAG_DIFF = 2.0        # mag; |G - catalog mag| allowed in the 1to1 match
+#: arcsec; candidates for the 1to1 match whose separations from the target
+#: differ by no more than this (roughly the catalog position uncertainty) are
+#: treated as equally near, and the one whose G best agrees with the catalog
+#: magnitude is adopted (see `select_one_to_one`)
+TIE_SEP = 0.1
+#: Optional ``tmass_sep`` (arcsec) in a `CATALOGS` entry: a target whose
+#: nearest 1to1 candidate is farther than this, and that has more than one
+#: candidate, adopts the one at the position of its catalog 2MASS designation
+#: (within `TMASS_MATCH_RADIUS`), with ``match_type`` = '2mass', or nothing.
+#: The epoch taken for the 2MASS positions (observed 1997-2001).
+TMASS_EPOCH = 2000.0
+#: arcsec; a candidate this close to the 2MASS position is the 2MASS source
+TMASS_MATCH_RADIUS = 1.0
+#: arcsec; a target with no single gaia_source source within this radius
+#: passing the magnitude check, but with several whose combined G does, is
+#: an unresolved blend and gets no 1to1 match (see `blended_targets`)
+BLEND_RADIUS = 1.0
 #: arcsec; with no magnitude to compare (no catalog magnitude or no G), a
 #: source this close is adopted on separation alone. Targets whose catalog
 #: position came from Gaia match to < 5 mas; microlensing hosts (blends,
@@ -216,7 +247,10 @@ COLUMN_DESCRIPTIONS = {
                       'target',
     'in_1to1': 'This pair is the adopted match in the 1to1 table',
     'match_type': 'magsep (nearest source passing the separation and '
-                  'magnitude checks), sep (no magnitude to compare; adopted because it '
+                  'magnitude checks), 2mass (several sources pass but all '
+                  'lie beyond tmass_sep of the target; adopted because it is '
+                  'at the position of the catalog 2MASS designation), sep '
+                  '(no magnitude to compare; adopted because it '
                   'is within MAX_SEP_NO_MAG of the target) or manual (set by '
                   'hand for this host; see the manual_matches setting in '
                   'dr4_match.py)',
@@ -225,11 +259,14 @@ COLUMN_DESCRIPTIONS = {
                    'match, e.g. stars DR4 left out of gaia_source as the '
                    'loser of a duplicate pair)',
     'contamination_1arcsec': 'Fraction of the G flux of gaia_source sources '
-                             'within 1 arcsec that is not from the matched '
-                             'source',
+                             'within 1 arcsec of the target that is not from '
+                             'the matched source',
     'contamination_4arcsec': 'Fraction of the G flux of gaia_source sources '
-                             'within 4 arcsec that is not from the matched '
-                             'source',
+                             'within 4 arcsec of the target that is not from '
+                             'the matched source',
+    'contamination_20arcsec': 'Fraction of the G flux of gaia_source sources '
+                              'within 20 arcsec of the target that is not '
+                              'from the matched source',
     'dr3_source_id': 'DR3 counterpart of the DR4 source (dr3_neighbourhood, '
                      'probable_match, nearest); -1 if none',
     'dr3_ang_dist': 'Separation between the DR4 source and its DR3 '
@@ -895,11 +932,22 @@ def allowed_mag_diff(matches, cfg):
     n = len(matches)
     lo = np.full(n, -MAX_MAG_DIFF)
     hi = np.full(n, MAX_MAG_DIFF)
+    lo += np.minimum(expected_mag_diff(matches, cfg), 0.)
+    return lo, hi
+
+
+def expected_mag_diff(matches, cfg):
+    """
+    Expected ``mag_diff`` (G - catalog magnitude) of a correct match: G - V
+    from BP - RP (`G_MINUS_V_COEFFS`, BP - RP clipped to its valid range) for
+    a V-band catalog, and 0 otherwise or without BP - RP.
+    """
+    expected = np.zeros(len(matches))
     if cfg.get('mag_band') == 'V' and 'bp_rp' in matches.colnames:
         bp_rp = np.clip(_filled(matches['bp_rp']), *G_MINUS_V_BP_RP_RANGE)
         g_minus_v = np.polynomial.polynomial.polyval(bp_rp, G_MINUS_V_COEFFS)
-        lo += np.minimum(np.nan_to_num(g_minus_v, nan=0.), 0.)
-    return lo, hi
+        expected = np.nan_to_num(g_minus_v, nan=0.)
+    return expected
 
 
 def manual_match(cfg, host):
@@ -916,13 +964,98 @@ def manual_rows(matches, cfg):
     return want == np.asarray(matches['source_id'], dtype=np.int64)
 
 
+def tmass_position(designations):
+    """
+    (ra, dec) in degrees encoded in 2MASS designations
+    (``'2MASS Jhhmmssss+ddmmsss'``); NaN where there is none.
+    """
+    ids = _tmass_id(designations)
+    ra = np.full(len(ids), np.nan)
+    dec = np.full(len(ids), np.nan)
+    for i, v in enumerate(ids.tolist()):
+        if len(v) != 16 or v[8] not in '+-' or not (v[:8] + v[9:]).isdigit():
+            continue
+        ra[i] = 15 * (int(v[0:2]) + int(v[2:4]) / 60.
+                      + int(v[4:8]) / 100. / 3600.)
+        dec[i] = (int(v[9:11]) + int(v[11:13]) / 60.
+                  + int(v[13:16]) / 10. / 3600.) * (-1 if v[8] == '-' else 1)
+    return ra, dec
+
+
+def tmass_separation(matches, cfg, release=RELEASE):
+    """
+    Separation (arcsec) of each row's Gaia source, moved to `TMASS_EPOCH`
+    with its proper motion, from the position of the target's 2MASS
+    designation; NaN without one.
+    """
+    ra0, dec0 = tmass_position(matches[cfg['tmass_col']])
+    dt = TMASS_EPOCH - release['epoch']
+    dec = _filled(matches['dec'])
+    cosd = np.cos(np.radians(dec))
+    ra = _filled(matches['ra']) + np.nan_to_num(
+        _filled(matches['pmra'])) * dt / 3.6e6 / cosd
+    dec = dec + np.nan_to_num(_filled(matches['pmdec'])) * dt / 3.6e6
+    r1, d1, r0, d0 = map(np.radians, (ra, dec, ra0, dec0))
+    hav = (np.sin((d1 - d0) / 2) ** 2
+           + np.cos(d1) * np.cos(d0) * np.sin((r1 - r0) / 2) ** 2)
+    return np.degrees(2 * np.arcsin(np.sqrt(np.clip(hav, 0, 1)))) * 3600
+
+
+def blended_targets(matches, cfg, radius=None):
+    """
+    Ids of the targets that are unresolved blends: within ``radius``
+    (default `BLEND_RADIUS`) of the target no source (gaia_source or
+    all_source) has a G that passes the magnitude check of
+    `select_one_to_one`, but at least two gaia_source sources have a combined
+    G that does (checked against the window of the brightest of them).
+    all_source sources are left out of the sum because they can be the
+    duplicate of a gaia_source one.
+    """
+    radius = BLEND_RADIUS if radius is None else radius
+    id_col = cfg['id_col']
+    ids = np.asarray(matches[id_col])
+    near = np.asarray(matches['ang_dist']) <= radius
+    dmag = _filled(matches['mag_diff'])
+    lo, hi = allowed_mag_diff(matches, cfg)
+    single_ok = near & (dmag >= lo) & (dmag <= hi)          # NaN fails
+    gmag = _filled(matches['phot_g_mean_mag'])
+    use = near & np.isfinite(gmag) & np.isfinite(dmag)
+    if 'match_table' in matches.colnames:
+        use &= np.asarray(matches['match_table']).astype(str) == 'gaia_source'
+    use &= ~np.isin(ids, ids[single_ok])
+    if not use.any():
+        return ids[:0]
+    sub_ids, gmag, dmag = ids[use], gmag[use], dmag[use]
+    lo, hi = lo[use], hi[use]
+    uids, group = np.unique(sub_ids, return_inverse=True)
+    n = np.bincount(group, minlength=len(uids))
+    combined = -2.5 * np.log10(np.bincount(group, weights=10 ** (-0.4 * gmag),
+                                           minlength=len(uids)))
+    # brightest source of each target: its catalog magnitude (G - mag_diff,
+    # the same for every row of a target) and magnitude window
+    order = np.lexsort((gmag, group))
+    first = order[np.r_[True, group[order][1:] != group[order][:-1]]]
+    comb_dmag = combined - (gmag - dmag)[first]
+    comb_ok = (comb_dmag >= lo[first]) & (comb_dmag <= hi[first])
+    return uids[(n >= 2) & comb_ok]
+
+
 def select_one_to_one(matches, cfg, manual=True):
     """
     Adopt one Gaia source per target.
 
     The adopted source is the nearest one within ``cfg['match_radius']`` whose
     G magnitude agrees with the catalog magnitude (to within `MAX_MAG_DIFF`,
-    or the colour-dependent window of `allowed_mag_diff` for V).
+    or the colour-dependent window of `allowed_mag_diff` for V). Sources no
+    more than `TIE_SEP` farther than the nearest count as equally near; of
+    those, the one whose ``mag_diff`` is closest to `expected_mag_diff` is
+    adopted.
+    Targets that are unresolved blends (`blended_targets`) get no match.
+    If ``cfg['tmass_sep']`` is set and every such source of a target is
+    farther than that, a single source is adopted as usual, but of several
+    only the one at the position of the target's 2MASS designation (within
+    `TMASS_MATCH_RADIUS`) is adopted, with ``match_type`` = '2mass'; with
+    none there (or no designation) the target gets no match.
     Targets with no such source may instead adopt the nearest source with no
     ``mag_diff`` (no catalog magnitude or no G) if it is within
     `MAX_SEP_NO_MAG`, with ``match_type`` = 'sep'.
@@ -961,13 +1094,55 @@ def select_one_to_one(matches, cfg, manual=True):
     sep_only = (np.isnan(dmag) & (sep <= MAX_SEP_NO_MAG) & in_radius
                 & ~has_mag_ok)
     ok = mag_ok | sep_only
+    # unresolved blends: no one source is the target
+    blends = blended_targets(matches, cfg)
+    if len(blends):
+        ok &= ~np.isin(ids, blends)
+        print('{0} targets are unresolved blends within {1:g} arcsec; no '
+              '1to1 match: {2}'.format(len(blends), BLEND_RADIUS, ', '.join(
+                  str(b) for b in blends[:10])
+              + (', ...' if len(blends) > 10 else '')))
 
     best = matches[ok]
     best.sort([cfg['id_col'], 'ang_dist'])
+    # near-ties in separation are decided by the magnitude agreement
+    ids = np.asarray(best[cfg['id_col']])
+    first = np.r_[True, ids[1:] != ids[:-1]] if len(best) else np.zeros(0, bool)
+    group = np.cumsum(first) - 1
+    best_sep = np.asarray(best['ang_dist'])
+    nearest = best_sep[first][group]
+    mag_off = np.abs(_filled(best['mag_diff']) - expected_mag_diff(best, cfg))
+    best['_tied'] = best_sep - nearest <= TIE_SEP
+    best['_mag_off'] = np.where(best['_tied'], np.nan_to_num(mag_off, nan=np.inf),
+                                np.inf)
+    # beyond tmass_sep, several candidates are decided by 2MASS
+    best['_tmass'] = np.zeros(len(best), bool)
+    if cfg.get('tmass_sep') is not None and len(best):
+        n_cand = np.bincount(group)[group]
+        far = (nearest > cfg['tmass_sep']) & (n_cand > 1)
+        tsep = np.full(len(best), np.nan)
+        tsep[far] = tmass_separation(best[far], cfg)
+        on_tmass = far & (tsep <= TMASS_MATCH_RADIUS)      # NaN fails
+        best['_tmass'] = on_tmass
+        # adopt the candidate nearest the 2MASS position; drop the rest
+        best['_mag_off'] = np.where(far, np.where(on_tmass, tsep, np.inf),
+                                    best['_mag_off'])
+        keep_group = np.bincount(group, weights=on_tmass,
+                                 minlength=group.max() + 1) > 0
+        n_far = len(np.unique(group[far]))
+        n_kept = int(np.sum(keep_group[np.unique(group[far])]))
+        if n_far:
+            print('{0} targets with several candidates beyond {1:g} arcsec: '
+                  '{2} matched by 2MASS position, {3} left unmatched'.format(
+                      n_far, cfg['tmass_sep'], n_kept, n_far - n_kept))
+        best = best[~far | keep_group[group]]
+    best.sort([cfg['id_col'], '_mag_off', 'ang_dist'])
     best = _first_per_group(best, cfg['id_col'])
+    best.remove_columns(['_tied', '_mag_off'])
 
-    # resolve one Gaia source claimed by more than one host
-    best.sort(['source_id', 'ang_dist'])
+    # resolve one Gaia source claimed by more than one host (exact ties in
+    # separation, e.g. duplicate catalog entries, go to the lowest id)
+    best.sort(['source_id', 'ang_dist', cfg['id_col']])
     sid = np.asarray(best['source_id'])
     host = np.asarray(best[cfg['host_col']]).astype(str)
     sids, first, inverse = np.unique(sid, return_index=True,
@@ -979,8 +1154,11 @@ def select_one_to_one(matches, cfg, manual=True):
                           minlength=len(sids))
     best['contested'] = n_hosts[inverse] > 1
     best = best[host == winner]
-    best['match_type'] = np.where(np.isnan(_filled(best['mag_diff'])),
-                                  'sep', 'magsep').astype('U6')
+    best['match_type'] = np.where(
+        best['_tmass'], '2mass',
+        np.where(np.isnan(_filled(best['mag_diff'])), 'sep', 'magsep')
+    ).astype('U6')
+    best.remove_column('_tmass')
 
     is_manual = manual_rows(matches, cfg) if manual else np.zeros(
         len(matches), bool)
@@ -1214,7 +1392,8 @@ def output_columns(cfg, one_to_one=False):
             + ['ang_dist', 'pm_corrected', 'mag_diff',
                'n_gaia_1arcsec', 'n_gaia_4arcsec'])
     if one_to_one:
-        cols += ['contamination_1arcsec', 'contamination_4arcsec', 'contested']
+        cols += ['contamination_{0:g}arcsec'.format(r) for r in CONTAM_RADII]
+        cols += ['contested']
     else:
         cols += ['in_1to1']
     cols += (['non_single_star', 'nss_tables', 'nss_solution_types',
@@ -1320,8 +1499,9 @@ def make_debug(best, cfg, validation, previous=None):
     """
     id_col = cfg['id_col']
     debug = best[[id_col, 'source_id', 'match_table', 'match_type', 'ang_dist',
-                  'mag_diff', 'contamination_1arcsec',
-                  'contamination_4arcsec']]
+                  'mag_diff']
+                 + ['contamination_{0:g}arcsec'.format(r)
+                    for r in CONTAM_RADII]]
     sid = np.asarray(debug['source_id'])
 
     # DR3 ids to check against: NASA's, and the previous pipeline's
@@ -1477,9 +1657,11 @@ def make_products(catalog, targets, gaia_cone, ancillary,
               'gaia_source'.format(n_all))
 
     # contamination from the gaia_source neighbours, plus the matched source
-    # itself when it is an all_source one
-    near = cone[sep <= CONTAM_RADIUS]
-    near_gs = in_gs[sep <= CONTAM_RADIUS]
+    # itself when it is an all_source one, in apertures centred on the
+    # target's catalog position (as a light curve's aperture is)
+    max_r = max(CONTAM_RADII)
+    near = cone[sep <= max_r]
+    near_gs = in_gs[sep <= max_r]
     matched_of = dict(zip(np.asarray(best[id_col]).tolist(),
                           np.asarray(best['source_id']).tolist()))
     is_match = np.array([matched_of.get(t) == sid for t, sid in zip(
@@ -1488,7 +1670,7 @@ def make_products(catalog, targets, gaia_cone, ancillary,
     neighbours = near[near_gs | is_match]
     # from G magnitudes: a few sources have phot_g_mean_mag but no flux
     flux = 10 ** (-0.4 * _filled(neighbours['phot_g_mean_mag']))
-    for radius in (1., CONTAM_RADIUS):
+    for radius in CONTAM_RADII:
         best['contamination_{0:g}arcsec'.format(radius)] = contamination(
             neighbours, best, id_col, flux, radius=radius)
 
