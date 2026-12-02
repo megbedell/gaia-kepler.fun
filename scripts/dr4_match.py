@@ -5,7 +5,10 @@ The pipeline runs in steps, each of which writes an intermediate file under
 ``--data-dir`` so that any step can be re-run on its own:
 
 ``targets``
-    Download the target list from the NASA Exoplanet Archive.
+    Download the target list from the NASA Exoplanet Archive. Kepler and K2
+    targets are labelled with ``planet_status`` (confirmed / candidate /
+    falsepositive / none) from the Kepler stellar and KOI tables and the K2
+    planets-and-candidates table.
 ``gaia``
     Cone search ``gaia_source`` around every target.
 ``allsource``
@@ -46,11 +49,13 @@ from astropy.coordinates import SkyCoord
 from astropy.table import Table, join
 
 from nasa_tables import (get_keplerstellar_table, get_k2targets_table,
-                         get_confirmed_planets_table_current)
+                         get_confirmed_planets_table_current, get_tap_table,
+                         get_k2candidates_table)
 
 __all__ = ['CATALOGS', 'load_targets', 'cone_query', 'ancillary_queries',
            'validation_queries', 'match_separations', 'select_one_to_one',
            'contamination', 'summarize_ancillary', 'compare_ids', 'make_debug',
+           'planet_status',
            'make_products']
 
 # ---------------------------------------------------------------------------
@@ -201,7 +206,16 @@ COLUMN_DESCRIPTIONS = {
     'has_vari': 'Source is in vari_summary',
     'vari_tables': 'Variability tables (vari_*) containing this source',
     'in_exoplanet_candidates': 'Source is in gaia_exoplanet_candidates',
+    'planet_status': 'Best status among the target\'s Kepler/K2 planet signals: '
+                     'confirmed, candidate, falsepositive or none',
 }
+
+#: ``planet_status`` values, best first. A star gets the best status among
+#: its planet signals (see `planet_status`).
+PLANET_STATUS = ['confirmed', 'candidate', 'falsepositive', 'none']
+
+#: The continuously updated KOI table (DR25 KOIs plus later dispositions).
+CUMULATIVE_KOI_TABLE = 'cumulative'
 
 # ---------------------------------------------------------------------------
 # Step 1: targets
@@ -244,11 +258,91 @@ def load_targets(catalog):
         if old in tbl.colnames:
             tbl.rename_column(old, new)
 
-    tbl = tbl[[cfg['id_col']] + cfg['other_id_cols']
-              + [cfg['ra_col'], cfg['dec_col'], cfg['mag_col']]]
+    keep = ([cfg['id_col']] + cfg['other_id_cols']
+            + [cfg['ra_col'], cfg['dec_col'], cfg['mag_col']])
+    if catalog in ('kepler', 'k2'):
+        tbl = join(tbl, planet_status(catalog), keys=cfg['id_col'],
+                   join_type='left')
+        tbl['planet_status'] = _filled(tbl['planet_status'], 'none', str)
+        keep.append('planet_status')
+    tbl = tbl[keep]
     ok = (np.isfinite(_filled(tbl[cfg['ra_col']]))
           & np.isfinite(_filled(tbl[cfg['dec_col']])))
     return tbl[ok]
+
+
+
+def _epic_number(hostname):
+    """EPIC number from a k2pandc ``epic_hostname`` ("EPIC 211390903"), or -1."""
+    parts = str(hostname).split()
+    if len(parts) < 2 or parts[0] != 'EPIC':
+        return -1
+    digits = parts[1].split('.')[0]
+    return int(digits) if digits.isdigit() else -1
+
+
+def planet_status(catalog):
+    """
+    Planet-host status of every Kepler or K2 star with a planet signal.
+
+    Each star gets the best (`PLANET_STATUS`) of the following that applies.
+
+    Kepler:
+
+    * ``confirmed``: ``nconfp > 0`` in the Kepler stellar table;
+    * ``candidate``: a KOI in the ``cumulative`` KOI table with
+      ``koi_disposition`` CANDIDATE or CONFIRMED. A CONFIRMED KOI alone does
+      not make a star confirmed: some are not in the archive's planet tables;
+    * ``falsepositive``: ``nkoi > 0``, i.e. every KOI is a false positive.
+
+    K2, from the adopted (``default_flag == 1``) rows of ``k2pandc``, keyed on
+    the EPIC number parsed from ``epic_hostname``:
+
+    * ``confirmed``: a planet with ``disposition`` CONFIRMED;
+    * ``candidate``: a planet with ``disposition`` CANDIDATE;
+    * ``falsepositive``: any other entry (FALSE POSITIVE or REFUTED).
+
+    Parameters
+    ----------
+    catalog : {'kepler', 'k2'}
+
+    Returns
+    -------
+    `~astropy.table.Table`
+        Columns ``kepid`` or ``epic_number``, and ``planet_status``, one row
+        per star with a planet signal. Stars not listed have status ``none``.
+    """
+    id_col = CATALOGS[catalog]['id_col']
+    if catalog == 'kepler':
+        stellar = get_keplerstellar_table(select='kepid,nkoi,nconfp')
+        kepid = _filled(stellar['kepid'], -1, np.int64)
+        nconfp = _filled(stellar['nconfp'], 0, np.int64)
+        nkoi = _filled(stellar['nkoi'], 0, np.int64)
+        koi = get_tap_table(CUMULATIVE_KOI_TABLE, select='kepid',
+                            where="koi_disposition in ('CANDIDATE', 'CONFIRMED')")
+        ids = np.concatenate([kepid[nconfp > 0],
+                              _filled(koi['kepid'], -1, np.int64),
+                              kepid[nkoi > 0]])
+        status = np.repeat(['confirmed', 'candidate', 'falsepositive'],
+                           [(nconfp > 0).sum(), len(koi), (nkoi > 0).sum()])
+    elif catalog == 'k2':
+        tbl = get_k2candidates_table()
+        tbl = tbl[_filled(tbl['default_flag'], 0, np.int64) == 1]
+        ids = np.array([_epic_number(h) for h in tbl['epic_hostname']],
+                       dtype=np.int64)
+        mapping = {'CONFIRMED': 'confirmed', 'CANDIDATE': 'candidate'}
+        status = np.array([mapping.get(str(d).strip().upper(), 'falsepositive')
+                           for d in np.ma.filled(np.ma.asarray(tbl['disposition']),
+                                                 '')])
+    else:
+        raise ValueError('no planet status for catalog {0!r}'.format(catalog))
+    out = Table({id_col: ids, 'planet_status': status,
+                 '_rank': np.array([PLANET_STATUS.index(x) for x in status])})
+    out = out[ids > 0]
+    out.sort([id_col, '_rank'])
+    out = _first_per_group(out, id_col)
+    out.remove_column('_rank')
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -692,7 +786,7 @@ def summarize_ancillary(source_ids, results):
 def output_columns(cfg, one_to_one=False):
     """Ordered output column names for a radius table or the 1to1 table."""
     cols = ([cfg['id_col']] + cfg['other_id_cols']
-            + [cfg['ra_col'], cfg['dec_col'], cfg['mag_col']]
+            + [cfg['ra_col'], cfg['dec_col'], cfg['mag_col'], 'planet_status']
             + ['source_id', 'ra', 'dec', 'pmra', 'pmdec', 'parallax', 'ruwe',
                'phot_g_mean_mag', 'bp_rp']
             + ['ang_dist', 'pm_corrected', 'mag_diff',
@@ -714,7 +808,7 @@ def _finalize(tbl, cfg, catalog, columns):
     """Select and order ``columns``, and attach units and descriptions.
 
     Columns missing from ``tbl`` are skipped (e.g. in_exoplanet_candidates
-    when that table was not available).
+    when that table was not available, or planet_status for exoplanets).
     """
     tbl = tbl[[c for c in columns if c in tbl.colnames]]
     name = {'kepler': 'KIC', 'k2': 'EPIC', 'exoplanets': 'NASA Exoplanet '

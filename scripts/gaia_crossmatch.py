@@ -104,6 +104,80 @@ def login_to_gaia(user=None, password=None, credentials_file=None):
         Gaia.login()
 
 
+def _run_upload_job(query, upload_tbl, upload_name, max_retries=6,
+                    verbose=True):
+    """
+    Upload one table and return the query result, retrying on transient
+    network failures. The ESA archive connection drops downloads/uploads
+    intermittently for large jobs (IncompleteRead, SSLEOFError), so each job is
+    retried with backoff before giving up.
+    """
+    last_err = None
+    for attempt in range(1, max_retries + 1):
+        tmp = tempfile.NamedTemporaryFile(suffix='.xml', delete=False)
+        tmp.close()
+        try:
+            upload_tbl.write(tmp.name, format='votable', overwrite=True)
+            job = Gaia.launch_job_async(query, upload_resource=tmp.name,
+                                        upload_table_name=upload_name,
+                                        verbose=False)
+            return job.get_results()
+        except _TRANSIENT_NET_ERRORS as e:
+            last_err = e
+            if verbose:
+                print('    attempt {0}/{1} failed ({2}); retrying in {3}s ...'
+                      .format(attempt, max_retries, type(e).__name__,
+                              _backoff(attempt)))
+            time.sleep(_backoff(attempt))
+        finally:
+            os.remove(tmp.name)
+    raise last_err
+
+
+def run_upload_query(query, upload_tbl, upload_name='xmatch_upload',
+                     chunk_size=None, verbose=True):
+    """
+    Run an ADQL query that joins against an uploaded table.
+
+    The upload is referenced in the query as ``tap_upload.<upload_name>``. If
+    ``chunk_size`` is set and the upload is longer, it is split into batches
+    of that many rows, one archive job is run per batch, and the results are
+    stacked. Each job is retried on transient network failures.
+
+    Parameters
+    ----------
+    query : str
+        ADQL query referencing ``tap_upload.<upload_name>``.
+    upload_tbl : `~astropy.table.Table`
+        Table to upload.
+    upload_name : str
+        Name of the uploaded table in the query.
+    chunk_size : int, optional
+        Maximum number of uploaded rows per archive job.
+    verbose : bool
+        Print progress.
+
+    Returns
+    -------
+    `~astropy.table.Table`
+        The stacked query results, with variable-length string columns
+        converted to fixed width so the table can be written to FITS.
+    """
+    n = len(upload_tbl)
+    step = chunk_size if chunk_size else max(n, 1)
+    n_chunks = max(1, (n + step - 1) // step)
+    pieces = []
+    for i in range(n_chunks):
+        chunk = upload_tbl[i * step:(i + 1) * step]
+        if verbose and n_chunks > 1:
+            print('  chunk {0}/{1}: {2} rows ...'.format(i + 1, n_chunks,
+                                                       len(chunk)))
+        pieces.append(_run_upload_job(query, chunk, upload_name,
+                                      verbose=verbose))
+    result = vstack(pieces, metadata_conflicts='silent')
+    return _fix_varlength_strings(result)
+
+
 def _read_coords(coord_file, ra_col, dec_col, id_col=None):
     """Load the coordinate CSV, tidy stray whitespace, keep only what we send."""
     tbl = Table.read(coord_file, format='ascii.csv')
@@ -186,49 +260,12 @@ def gaia_cone_crossmatch(coord_file, ra_col, dec_col, id_col=None,
     ).format(cols=sel_cols, ra=ra_col, dec=dec_col, up=upload_name,
              gaia=gaia_table, rad=float(radius_arcsec))
 
-    def _run_chunk(target_tbl, max_retries=6):
-        """
-        Upload one batch of targets and return the cone-match results table,
-        retrying on transient network failures. The ESA archive connection drops
-        downloads/uploads intermittently for the large lists (IncompleteRead,
-        SSLEOFError), so each batch is retried with backoff before giving up.
-        """
-        last_err = None
-        for attempt in range(1, max_retries + 1):
-            tmp = tempfile.NamedTemporaryFile(suffix='.xml', delete=False)
-            tmp.close()
-            try:
-                target_tbl.write(tmp.name, format='votable', overwrite=True)
-                job = Gaia.launch_job_async(query, upload_resource=tmp.name,
-                                            upload_table_name=upload_name,
-                                            verbose=False)
-                return job.get_results()
-            except _TRANSIENT_NET_ERRORS as e:
-                last_err = e
-                if verbose:
-                    print('    attempt {0}/{1} failed ({2}); retrying in {3}s ...'
-                          .format(attempt, max_retries, type(e).__name__,
-                                  _backoff(attempt)))
-                time.sleep(_backoff(attempt))
-            finally:
-                os.remove(tmp.name)
-        raise last_err
-
     if chunk_size and len(targets) > chunk_size:
-        n_chunks = (len(targets) + chunk_size - 1) // chunk_size
         if verbose:
-            print('running {0}-arcsec cone match against {1} in {2} chunks ...'
-                  .format(radius_arcsec, gaia_table, n_chunks))
-        pieces = []
-        for i in range(n_chunks):
-            chunk = targets[i * chunk_size:(i + 1) * chunk_size]
-            if verbose:
-                print('  chunk {0}/{1}: {2} targets ...'.format(
-                    i + 1, n_chunks, len(chunk)))
-            pieces.append(_run_chunk(chunk))
-        result = vstack(pieces, metadata_conflicts='silent')
-        # assembled locally, so coerce varlength strings before writing FITS
-        result = _fix_varlength_strings(result)
+            print('running {0}-arcsec cone match against {1} ...'
+                  .format(radius_arcsec, gaia_table))
+        result = run_upload_query(query, targets, upload_name=upload_name,
+                                  chunk_size=chunk_size, verbose=verbose)
         if out_file is not None:
             result.write(out_file, format='fits', overwrite=True)
     else:
