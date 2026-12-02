@@ -6,14 +6,15 @@ The pipeline runs in steps, each of which writes an intermediate file under
 
 ``targets``
     Download the target list from the NASA Exoplanet Archive. Kepler and K2
-    targets are labelled with ``planet_status`` (confirmed / candidate /
+    targets are labelled with ``nasa_planet_status`` (confirmed / candidate /
     falsepositive / none) from the Kepler stellar and KOI tables and the K2
-    planets-and-candidates table.
+    planets-and-candidates table; exoplanet hosts are all ``confirmed``.
 ``gaia``
-    Cone search ``gaia_source`` around every target.
-``allsource``
-    Cone search the ``all_source`` tables, which also hold faint and
-    low-quality sources, for the contamination estimate.
+    Cone search ``gaia_source`` around every target. Sources whose
+    gaia_source proper motion is null (e.g. astrometry from a non-single-star
+    solution) get the all_source_astrometry proper motion for the epoch
+    correction. Targets with no match are then also matched against the
+    all_source sources that are not in gaia_source.
 ``ancillary``
     Look up which other DR4 data products exist for each matched source.
 ``validation``
@@ -22,7 +23,11 @@ The pipeline runs in steps, each of which writes an intermediate file under
 ``combine``
     Compute separations, select one-to-one matches and write the products.
 
-Products (under ``--data-dir``):
+By default the Gaia steps read the local DR4 copy in
+``/mnt/ceph/users/gaia/dr4`` (``--backend local``, see ``gaia_local.py``);
+``--backend archive`` runs the same lookups as ADQL jobs on the ESA archive.
+
+Products (under ``--data-dir``, default ``/mnt/ceph/users/mbedell/gaia-kepler``):
 
 * ``<catalog>_dr4_<r>arcsec.fits``: every target / Gaia source pair within
   ``r`` arcsec (20, 4 and 1 arcsec for Kepler and K2; 1 arcsec for exoplanets).
@@ -32,8 +37,10 @@ Products (under ``--data-dir``):
 
 Usage::
 
-    python dr4_match.py --catalog kepler --login
+    python dr4_match.py --catalog exoplanets --list-tables  # where tables are
+    python dr4_match.py --catalog kepler
     python dr4_match.py --catalog exoplanets --steps combine
+    python dr4_match.py --catalog kepler --backend archive --login
     python dr4_match.py --catalog k2 --dry-run    # print the ADQL and exit
 
 Table and column names follow the draft Gaia DR4 data model (June 2026).
@@ -41,21 +48,23 @@ Table and column names follow the draft Gaia DR4 data model (June 2026).
 
 import argparse
 import os
+import time
 import warnings
 
 import numpy as np
 import astropy.units as u
 from astropy.coordinates import SkyCoord
-from astropy.table import Table, join
+from astropy.table import Table, join, vstack
 
 from nasa_tables import (get_keplerstellar_table, get_k2targets_table,
                          get_confirmed_planets_table_current, get_tap_table,
                          get_k2candidates_table)
 
-__all__ = ['CATALOGS', 'load_targets', 'cone_query', 'ancillary_queries',
-           'validation_queries', 'match_separations', 'select_one_to_one',
+__all__ = ['CATALOGS', 'load_targets', 'cone_query', 'ancillary_specs',
+           'validation_specs', 'ancillary_queries', 'validation_queries',
+           'ArchiveBackend', 'LocalBackend', 'run_lookups', 'match_separations', 'select_one_to_one',
            'contamination', 'summarize_ancillary', 'compare_ids', 'make_debug',
-           'planet_status',
+           'planet_status', 'gaia_planet_status',
            'make_products']
 
 # ---------------------------------------------------------------------------
@@ -69,7 +78,13 @@ __all__ = ['CATALOGS', 'load_targets', 'cone_query', 'ancillary_queries',
 #: only in the debug table. ``epoch`` is the epoch of the catalog coordinates in Julian
 #: years: KIC/EPIC positions are 2MASS-based (~J2000) and NExScI positions are
 #: Gaia DR2-based (J2015.5). ``cone_radius`` exceeds the largest product radius
-#: so that high proper-motion sources survive the epoch correction.
+#: so that high proper-motion sources survive the epoch correction (30 arcsec
+#: covers 15 arcsec/yr between J2015.5 and J2017.5).
+#:
+#: Optional ``fallback_epochs``: targets without a 1to1 match at ``epoch``
+#: are cone searched again out to ``fallback_cone_radius`` and retried with
+#: their position taken to be at each of these epochs in turn (see
+#: `assign_epochs`); the epoch used is reported as ``catalog_epoch``.
 CATALOGS = {
     'kepler': dict(
         id_col='kepid', host_col='kepid', other_id_cols=['tm_designation'],
@@ -88,22 +103,55 @@ CATALOGS = {
         other_id_cols=['hostname', 'tic_id', 'gaia_dr3_id_nasa',
                        'gaia_dr2_id_nasa'],
         ra_col='ra_nasa', dec_col='dec_nasa', mag_col='sy_vmag',
-        epoch=2015.5, cone_radius=10.0, match_radius=1.0,
-        radii=[1.0]),
+        # V band: the magnitude check allows for red stars' V - G
+        # (see `allowed_mag_diff`)
+        mag_band='V',
+        epoch=2015.5, cone_radius=30.0, match_radius=1.0,
+        radii=[1.0],
+        # some NExScI positions are J2000, not Gaia-based: targets with no
+        # match at ``epoch`` get a wider cone and are retried at these epochs
+        fallback_epochs=[2000.0], fallback_cone_radius=200.0,
+        # host -> DR4 source_id, or (source_id, catalog epoch), overriding
+        # the automatic match (see `select_one_to_one`); reported as
+        # match_type = 'manual'
+        manual_matches={
+            # resolved pair with one NExScI position and the system V for
+            # both: A is the G = 8.4 primary, B the G = 11.6 companion 0.3"
+            # away (same parallax)
+            'HD 41004 A': 4794830231453653888,
+            'HD 41004 B': 4794830231453653891,
+            # NExScI positions at ~J1998, not J2000 (0.8" and 1.0" there)
+            'GJ 411': (762815470562110464, 1998.0),
+            'G 268-110': (2358022227591374336, 1998.0),
+        }),
 }
 
-CONTAM_RADIUS = 4.0       # arcsec; ~1 Kepler pixel
-ALLSOURCE_RADIUS = 10.0   # arcsec; CONTAM_RADIUS plus room for proper motion
-MAX_MAG_DIFF = 2.0        # mag; |G - catalog mag| allowed in the 1to1 match
-CONTAM_DISCREPANT = 0.1   # flag |contamination - contamination_gs| above this
+#: The Gaia release being matched, recorded in the output headers.
+RELEASE = dict(tag='dr4', name='DR4', epoch=2017.5)
 
-#: all_source_astrometry.quality_flag bits that mark a source to ignore when
-#: summing neighbour flux: bit 3 (lost a duplication) and bit 4 (spurious).
-BAD_QUALITY_BITS = 0b11000
+CONTAM_RADIUS = 4.0       # arcsec; ~1 Kepler pixel
+MAX_MAG_DIFF = 2.0        # mag; |G - catalog mag| allowed in the 1to1 match
+#: arcsec; with no magnitude to compare (no catalog magnitude or no G), a
+#: source this close is adopted on separation alone. Targets whose catalog
+#: position came from Gaia match to < 5 mas; microlensing hosts (blends,
+#: never safe to adopt blind) all lie beyond ~13 mas.
+MAX_SEP_NO_MAG = 0.01
+
+#: G - V as a polynomial in BP - RP (Riello et al. 2021, A&A 649, A3,
+#: Table C.2; valid for -0.5 < BP - RP < 5.0), lowest order first.
+G_MINUS_V_COEFFS = [-0.02704, 0.01424, -0.2156, 0.01426]
+G_MINUS_V_BP_RP_RANGE = (-0.5, 5.0)
+
+#: all_source_astrometry.quality_flag bit 4: spurious candidate. Such
+#: sources are never adopted by the all_source fallback match.
+SPURIOUS_BIT = 0b10000
 
 GAIA_COLUMNS = ['source_id', 'ra', 'dec', 'ref_epoch', 'pmra', 'pmdec',
                 'parallax', 'ruwe', 'phot_g_mean_mag', 'phot_g_mean_flux',
                 'bp_rp']
+
+#: Columns of GAIA_COLUMNS that come from all_source_photometry.
+PHOT_COLUMNS = ['phot_g_mean_mag', 'phot_g_mean_flux', 'bp_rp']
 
 FLAG_COLUMNS = ['non_single_star', 'has_rvs', 'has_epoch_rvs', 'has_epoch_rv',
                 'has_xp', 'has_epoch_xp', 'has_epoch_photometry',
@@ -135,9 +183,17 @@ VARI_TABLES = ['agn', 'cepheid', 'compact_companion', 'eclipsing_binary',
                'rrlyrae', 'short_timescale', 'yso', 'classifier_result']
 VARI_NOT_IN_SUMMARY = ['long_period_variable']
 
-#: Performance-verification table; not in the draft data model, and possibly
-#: published after the main release. Skipped if absent.
+#: Performance Verification table of Gaia exoplanet candidates
+#: (Performance_verification/GaiaExoplanetCandidates, a single whole-sky file).
+#: It fills ``gaia_planet_status`` (see `gaia_planet_status`). Skipped if
+#: absent.
 EXOPLANET_CANDIDATES_TABLE = 'gaia_exoplanet_candidates'
+EXOPLANET_CANDIDATES_COLUMNS = ['gaia_confirmed_id', 'known_system',
+                                'comments']
+
+#: ``comments`` values in gaia_exoplanet_candidates that mark a candidate as
+#: not a planet.
+GAIA_FALSE_POSITIVE_COMMENTS = ['REJECTED', 'SPURIOUS']
 
 COLUMN_DESCRIPTIONS = {
     'source_id': 'Gaia DR4 source identifier',
@@ -159,12 +215,21 @@ COLUMN_DESCRIPTIONS = {
     'n_gaia_4arcsec': 'Number of gaia_source sources within 4 arcsec of the '
                       'target',
     'in_1to1': 'This pair is the adopted match in the 1to1 table',
-    'contamination': 'Fraction of G flux within 4 arcsec not from the matched '
-                     'source (all_source tables)',
-    'contamination_gs': 'Fraction of G flux within 4 arcsec not from the '
-                        'matched source (gaia_source only)',
-    'contam_discrepant': '|contamination - contamination_gs| > {0}'.format(
-        CONTAM_DISCREPANT),
+    'match_type': 'magsep (nearest source passing the separation and '
+                  'magnitude checks), sep (no magnitude to compare; adopted because it '
+                  'is within MAX_SEP_NO_MAG of the target) or manual (set by '
+                  'hand for this host; see the manual_matches setting in '
+                  'dr4_match.py)',
+    'match_table': 'gaia_source, or all_source for a source not in '
+                   'gaia_source (used only for targets with no gaia_source '
+                   'match, e.g. stars DR4 left out of gaia_source as the '
+                   'loser of a duplicate pair)',
+    'contamination_1arcsec': 'Fraction of the G flux of gaia_source sources '
+                             'within 1 arcsec that is not from the matched '
+                             'source',
+    'contamination_4arcsec': 'Fraction of the G flux of gaia_source sources '
+                             'within 4 arcsec that is not from the matched '
+                             'source',
     'dr3_source_id': 'DR3 counterpart of the DR4 source (dr3_neighbourhood, '
                      'probable_match, nearest); -1 if none',
     'dr3_ang_dist': 'Separation between the DR4 source and its DR3 '
@@ -205,13 +270,31 @@ COLUMN_DESCRIPTIONS = {
                  'source',
     'has_vari': 'Source is in vari_summary',
     'vari_tables': 'Variability tables (vari_*) containing this source',
-    'in_exoplanet_candidates': 'Source is in gaia_exoplanet_candidates',
-    'planet_status': 'Best status among the target\'s Kepler/K2 planet signals: '
-                     'confirmed, candidate, falsepositive or none',
+    'gaia_planet_status': 'Planet status from the Gaia DR4 Performance '
+                          'Verification gaia_exoplanet_candidates table: '
+                          'confirmed, candidate, falsepositive or none. '
+                          'Sources of planets already known (known_system) '
+                          'are none, unless Gaia confirmed the planet '
+                          '(gaia_confirmed_id)',
+    'catalog_epoch': 'Epoch assumed for the catalog position when matching '
+                     '(Julian years)',
+    'dr3_match_type': 'How dr3_source_id was chosen from dr3_neighbourhood: '
+                      'probable (nearest probable_match), same_id (no '
+                      'probable match; the neighbour with the same source_id)'
+                      ' or none',
+    'nasa_planet_status': 'Best status among the target\'s planet signals '
+                          'in the NASA Exoplanet Archive: confirmed, '
+                          'candidate, falsepositive or none',
+    'gaia_known_system': 'known_system of the source in '
+                         'gaia_exoplanet_candidates, if any',
+    'known_system_check': 'For sources with a gaia_known_system: agree if '
+                          'nasa_planet_status is confirmed or candidate, '
+                          'otherwise disagree; no_known_system if none',
 }
 
-#: ``planet_status`` values, best first. A star gets the best status among
-#: its planet signals (see `planet_status`).
+#: ``nasa_planet_status`` and ``gaia_planet_status`` values, best first. A
+#: star gets the best status among its planet signals (see `planet_status`
+#: and `gaia_planet_status`).
 PLANET_STATUS = ['confirmed', 'candidate', 'falsepositive', 'none']
 
 #: The continuously updated KOI table (DR25 KOIs plus later dispositions).
@@ -263,8 +346,11 @@ def load_targets(catalog):
     if catalog in ('kepler', 'k2'):
         tbl = join(tbl, planet_status(catalog), keys=cfg['id_col'],
                    join_type='left')
-        tbl['planet_status'] = _filled(tbl['planet_status'], 'none', str)
-        keep.append('planet_status')
+        tbl['nasa_planet_status'] = _filled(tbl['nasa_planet_status'],
+                                            'none', str)
+    else:
+        tbl['nasa_planet_status'] = 'confirmed'
+    keep.append('nasa_planet_status')
     tbl = tbl[keep]
     ok = (np.isfinite(_filled(tbl[cfg['ra_col']]))
           & np.isfinite(_filled(tbl[cfg['dec_col']])))
@@ -309,7 +395,7 @@ def planet_status(catalog):
     Returns
     -------
     `~astropy.table.Table`
-        Columns ``kepid`` or ``epic_number``, and ``planet_status``, one row
+        Columns ``kepid`` or ``epic_number``, and ``nasa_planet_status``, one row
         per star with a planet signal. Stars not listed have status ``none``.
     """
     id_col = CATALOGS[catalog]['id_col']
@@ -336,7 +422,7 @@ def planet_status(catalog):
                                                  '')])
     else:
         raise ValueError('no planet status for catalog {0!r}'.format(catalog))
-    out = Table({id_col: ids, 'planet_status': status,
+    out = Table({id_col: ids, 'nasa_planet_status': status,
                  '_rank': np.array([PLANET_STATUS.index(x) for x in status])})
     out = out[ids > 0]
     out.sort([id_col, '_rank'])
@@ -346,8 +432,37 @@ def planet_status(catalog):
 
 
 # ---------------------------------------------------------------------------
-# Steps 2-4: archive queries
+# Steps 2-4: Gaia queries (archive ADQL or local files)
 # ---------------------------------------------------------------------------
+
+#: all_source_astrometry columns read for the all_source fallback match.
+ALL_SOURCE_COLUMNS = ['source_id', 'ra', 'dec', 'ref_epoch', 'pmra', 'pmdec',
+                      'parallax', 'ruwe', 'quality_flag', 'in_gaia_source']
+
+#: Where each archive table lives under the local DR4 root
+#: (``/mnt/ceph/users/gaia/dr4``). Tables not listed here are looked for as
+#: ``<root>/<group>/<CamelCaseName>`` (see `gaia_local.LocalGaia`); run
+#: ``dr4_match.py --list-tables`` to check what is found. Checked against the
+#: DR4 mirror on 2026-12-02.
+DR4_TABLE_PATHS = {
+    'gaia_source': 'GaiaSource',
+    'rvs_two_body_orbit': 'Spectroscopy/RvsTwoBodyOrbit',
+    'vari_summary': 'Variability/VariSummary',
+    'nss_two_body_orbit': 'Non-single_stars/NssTwoBodyOrbit',
+    'nss_acceleration_astro': 'Non-single_stars/NssAccelerationAstro',
+    'nss_multiple_orbits': 'Non-single_stars/NssMultipleOrbits',
+    'nss_non_linear_spectro': 'Non-single_stars/NssNonLinearSpectro',
+    'nss_vim_fl': 'Non-single_stars/NssVimFl',
+    'nss_masses': 'Non-single_stars/NssMasses',
+    'nss_multiplicity': 'Non-single_stars/NssMultiplicity',
+    'nss_resolved_pair': 'Non-single_stars/NssResolvedPair',
+    'dr3_neighbourhood': 'Cross_match/Dr3Neighbourhood',
+    EXOPLANET_CANDIDATES_TABLE:
+        'Performance_verification/GaiaExoplanetCandidates',
+    'all_source_astrometry': 'All-source/AllSourceAstrometry',
+    'all_source_photometry': 'All-source/AllSourcePhotometry',
+    'all_source_flags': 'All-source/AllSourceFlags',
+}
 
 
 def cone_query(cfg, table, columns, radius, extra_join=''):
@@ -389,18 +504,6 @@ def gaia_source_query(cfg, schema):
                       ['g.' + c for c in GAIA_COLUMNS], cfg['cone_radius'])
 
 
-def all_source_query(cfg, schema):
-    """ADQL for the ``all_source_astrometry`` + ``all_source_photometry`` cone
-    search used for the contamination estimate."""
-    columns = ['g.source_id', 'g.ra', 'g.dec', 'g.ref_epoch', 'g.pmra',
-               'g.pmdec', 'g.quality_flag', 'g.raw_g_mean_mag',
-               'p.phot_g_mean_mag']
-    join_phot = ('LEFT OUTER JOIN {0}.all_source_photometry AS p\n'
-                 '  ON p.source_id = g.source_id').format(schema)
-    return cone_query(cfg, schema + '.all_source_astrometry', columns,
-                      ALLSOURCE_RADIUS, extra_join=join_phot)
-
-
 def lookup_query(schema, table, columns=()):
     """
     ADQL that joins the uploaded ``tap_upload.ids`` (a single ``source_id``
@@ -414,87 +517,238 @@ def lookup_query(schema, table, columns=()):
                 cols, schema, table)
 
 
-def ancillary_queries(schema):
+def ancillary_specs():
     """
-    ADQL for the ancillary-data lookups, keyed by archive table name.
-
-    Each query joins the uploaded ``tap_upload.ids`` (a single ``source_id``
-    column) against one table and returns ``source_id`` plus any columns
-    needed to summarize it.
+    The ancillary-data lookups: archive table name -> columns (besides
+    ``source_id``) needed to summarize it.
     """
-    def lookup(table, columns=()):
-        return lookup_query(schema, table, columns)
-
-    queries = {
-        'all_source_flags': lookup(
-            'all_source_flags',
-            FLAG_COLUMNS + ['in_ap_' + n for n in AP_TABLES]),
-        'vari_summary': lookup(
-            'vari_summary',
-            ['in_vari_' + n for n in VARI_TABLES
-             if n not in VARI_NOT_IN_SUMMARY]),
-        'rvs_two_body_orbit': lookup('rvs_two_body_orbit'),
+    specs = {
+        'all_source_flags': FLAG_COLUMNS + ['in_ap_' + n for n in AP_TABLES],
+        'vari_summary': ['in_vari_' + n for n in VARI_TABLES
+                         if n not in VARI_NOT_IN_SUMMARY],
+        'rvs_two_body_orbit': [],
     }
     for name in VARI_NOT_IN_SUMMARY:
-        queries['vari_' + name] = lookup('vari_' + name)
+        specs['vari_' + name] = []
     for table in NSS_TABLES:
         if table in NSS_SOLUTION_TABLES:
-            columns = ['solution_type']
+            specs[table] = ['solution_type']
         elif table == 'nss_masses':
-            columns = ['combination_method', 'exoplanet_candidate_hrd_proba',
-                       'lowmass_candidate_hrd_proba']
+            specs[table] = ['combination_method',
+                            'exoplanet_candidate_hrd_proba',
+                            'lowmass_candidate_hrd_proba']
         else:
-            columns = []
-        queries[table] = lookup(table, columns)
-    queries[EXOPLANET_CANDIDATES_TABLE] = lookup(EXOPLANET_CANDIDATES_TABLE)
-    return queries
+            specs[table] = []
+    specs[EXOPLANET_CANDIDATES_TABLE] = EXOPLANET_CANDIDATES_COLUMNS
+    return specs
+
+
+def validation_specs(cfg):
+    """
+    The debug-table lookups: DR4's own match to DR3 and, for catalogs with a
+    2MASS designation, to 2MASS. Archive table name -> columns.
+    """
+    specs = {'dr3_neighbourhood': ['dr3_source_id', 'angular_distance',
+                                   'probable_match']}
+    if cfg['tmass_col']:
+        specs['tmass_psc_xsc_best_neighbour'] = ['original_ext_source_id']
+    return specs
+
+
+def ancillary_queries(schema):
+    """ADQL for the ancillary-data lookups, keyed by archive table name."""
+    return {t: lookup_query(schema, t, c)
+            for t, c in ancillary_specs().items()}
 
 
 def validation_queries(cfg, schema):
+    """ADQL for the debug-table lookups, keyed by archive table name."""
+    return {t: lookup_query(schema, t, c)
+            for t, c in validation_specs(cfg).items()}
+
+
+class ArchiveBackend:
     """
-    ADQL for the debug-table lookups, keyed by archive table name: DR4's own
-    match to DR3 and, for catalogs with a 2MASS designation, to 2MASS.
+    Run the queries as ADQL jobs on the ESA Gaia archive.
+
+    Parameters
+    ----------
+    schema : str
+        Archive schema, e.g. ``'gaiadr4'``.
+    chunk_size : int
+        Targets per cone-search upload.
     """
-    queries = {'dr3_neighbourhood': lookup_query(
-        schema, 'dr3_neighbourhood',
-        ['dr3_source_id', 'angular_distance', 'probable_match'])}
-    if cfg['tmass_col']:
-        queries['tmass_psc_xsc_best_neighbour'] = lookup_query(
-            schema, 'tmass_psc_xsc_best_neighbour', ['original_ext_source_id'])
-    return queries
+
+    def __init__(self, schema='gaiadr4', chunk_size=25000):
+        self.schema = schema
+        self.chunk_size = chunk_size
+
+    def _run(self, query, upload, name, chunk_size):
+        from gaia_crossmatch import run_upload_query
+        return run_upload_query(query, upload, upload_name=name,
+                                chunk_size=chunk_size)
+
+    def gaia_cone(self, cfg, upload):
+        """``gaia_source`` cone search; see `gaia_source_query`."""
+        return self._run(gaia_source_query(cfg, self.schema), upload,
+                         'targets', self.chunk_size)
+
+    def all_source_match_cone(self, cfg, upload):
+        """Cone of all_source sources that are not in gaia_source, with
+        the columns of the gaia_source cone plus ``quality_flag``."""
+        cols = (['g.' + c for c in GAIA_COLUMNS if c not in PHOT_COLUMNS]
+                + ['g.quality_flag', 'g.in_gaia_source']
+                + ['p.' + c for c in PHOT_COLUMNS])
+        join_phot = ('LEFT OUTER JOIN {0}.all_source_photometry AS p\n'
+                     '  ON p.source_id = g.source_id').format(self.schema)
+        query = cone_query(cfg, self.schema + '.all_source_astrometry', cols,
+                           cfg['cone_radius'], extra_join=join_phot)
+        cone = self._run(query, upload, 'targets', self.chunk_size)
+        cone = cone[~_filled(cone['in_gaia_source'], False, bool)]
+        return cone[GAIA_COLUMNS + ['quality_flag', cfg['id_col'], 'angdist']]
+
+    def has_table(self, name):
+        """Whether the archive serves ``schema.name``."""
+        from astroquery.gaia import Gaia
+        try:
+            Gaia.load_table(self.schema + '.' + name, verbose=False)
+        except Exception:
+            return False
+        return True
+
+    def lookup(self, table, source_ids, columns=()):
+        """Rows of ``table`` for ``source_ids``; None if there is no
+        such table."""
+        if not self.has_table(table):
+            return None
+        ids = Table({'source_id': np.unique(source_ids)})
+        return self._run(lookup_query(self.schema, table, columns), ids,
+                         'ids', 200000)
 
 
-def table_exists(name):
-    """Whether the Gaia archive serves table ``name`` (``schema.table``)."""
-    from astroquery.gaia import Gaia
-    try:
-        Gaia.load_table(name, verbose=False)
-    except Exception:
-        return False
-    return True
-
-
-def run_ancillary_queries(source_ids, schema, chunk_size=200000):
+class LocalBackend:
     """
-    Run `ancillary_queries` for ``source_ids``.
+    Run the queries on a local copy of the release (see `gaia_local`).
+
+    Parameters
+    ----------
+    root : str
+        Release directory, e.g. ``/mnt/ceph/users/gaia/dr4``.
+    table_paths : dict, optional
+        Archive table name -> path under ``root``; default `DR4_TABLE_PATHS`.
+    workers : int
+        Files read in parallel.
+    allow_missing_columns : bool
+        Return columns a table lacks as null (with a warning) instead of
+        raising `KeyError`.
+    progress_every : int
+        Log progress every this many targets (cone searches) or source ids
+        (lookups), and at least once a minute.
+    """
+
+    def __init__(self, root, table_paths=None, workers=8,
+                 allow_missing_columns=False, progress_every=1000):
+        import gaia_local
+        self.gl = gaia_local
+        self.gaia = gaia_local.LocalGaia(
+            root, DR4_TABLE_PATHS if table_paths is None else table_paths)
+        self.workers = workers
+        self.allow_missing_columns = allow_missing_columns
+        self.progress_every = progress_every
+
+    def table(self, name, required=True):
+        """`gaia_local.GaiaTable` for ``name``."""
+        tbl = self.gaia.table(name)
+        if tbl is None and required:
+            raise FileNotFoundError('table {0} not found under {1}'.format(
+                name, self.gaia.root))
+        return tbl
+
+    def cone(self, cfg, upload, table, columns, radius):
+        """
+        Cone search with the same output columns as `cone_query`:
+        ``columns``, the target id and ``angdist`` (deg).
+        """
+        tidx, matches = self.gl.cone_search(
+            self.table(table), np.asarray(upload[cfg['ra_col']], float),
+            np.asarray(upload[cfg['dec_col']], float), radius, columns,
+            workers=self.workers, progress_every=self.progress_every)
+        matches[cfg['id_col']] = np.asarray(upload[cfg['id_col']])[tidx]
+        print('  {0} matches to {1} targets'.format(
+            len(matches), len(np.unique(tidx))))
+        return matches[list(columns) + [cfg['id_col'], 'angdist']]
+
+    def gaia_cone(self, cfg, upload):
+        """``gaia_source`` cone search, with the columns of
+        `gaia_source_query`."""
+        return self.cone(cfg, upload, 'gaia_source', GAIA_COLUMNS,
+                         cfg['cone_radius'])
+
+    def all_source_match_cone(self, cfg, upload):
+        """
+        Cone of the all_source sources that are not in gaia_source, within
+        ``cfg['cone_radius']``, with the columns of `gaia_cone` plus
+        ``quality_flag``. None if there are no all_source tables.
+        """
+        if self.table('all_source_astrometry', required=False) is None:
+            return None
+        cone = self._all_source(cfg, upload, cfg['cone_radius'],
+                                ALL_SOURCE_COLUMNS, PHOT_COLUMNS)
+        cone = cone[~_filled(cone['in_gaia_source'], False, bool)]
+        return cone[GAIA_COLUMNS + ['quality_flag', cfg['id_col'], 'angdist']]
+
+    def _all_source(self, cfg, upload, radius, astro_cols, phot_cols):
+        """Cone search all_source_astrometry and left-join
+        all_source_photometry ``phot_cols``."""
+        print('  all_source cone, {0} arcsec'.format(radius))
+        cone = self.cone(cfg, upload, 'all_source_astrometry', astro_cols,
+                         radius)
+        ids = np.asarray(cone['source_id'])
+        phot = self.lookup('all_source_photometry', ids, phot_cols)
+        if phot is None:
+            raise FileNotFoundError('all_source_photometry not found')
+        cone['_row'] = np.arange(len(cone))
+        cone = join(cone, phot, keys='source_id', join_type='left')
+        cone.sort('_row')
+        cone.remove_column('_row')
+        return cone
+
+    def lookup(self, table, source_ids, columns=()):
+        """Rows of ``table`` for ``source_ids``; None if there is no
+        such table."""
+        tbl = self.table(table, required=False)
+        if tbl is None:
+            return None
+        return self.gl.lookup(tbl, source_ids, columns,
+                              allow_missing=self.allow_missing_columns,
+                              workers=self.workers,
+                              progress_every=self.progress_every)
+
+
+def run_lookups(specs, source_ids, backend):
+    """
+    Run the lookups in ``specs`` (archive table name -> columns) for
+    ``source_ids``.
 
     Returns a dict of result tables keyed by archive table name. Tables that
-    the archive does not serve are reported and returned as `None`.
+    are not available are reported and returned as `None`.
     """
-    from gaia_crossmatch import run_upload_query
-
-    ids = Table({'source_id': np.unique(source_ids)})
+    source_ids = np.unique(source_ids)
     results = {}
-    for table, query in ancillary_queries(schema).items():
-        if not table_exists(schema + '.' + table):
-            warnings.warn('{0}.{1} is not available; skipping'.format(
-                schema, table))
-            results[table] = None
-            continue
-        print('querying {0} for {1} sources ...'.format(table, len(ids)))
-        results[table] = run_upload_query(query, ids, upload_name='ids',
-                                          chunk_size=chunk_size)
+    for table, columns in specs.items():
+        print('[{0}] looking up {1} sources in {2} ...'.format(
+            time.strftime('%H:%M:%S'), len(source_ids), table), flush=True)
+        results[table] = backend.lookup(table, source_ids, columns)
+        if results[table] is None:
+            warnings.warn('{0} is not available; skipping'.format(table))
+        else:
+            print('  {0} rows'.format(len(results[table])))
     return results
+
+
+def run_ancillary_queries(source_ids, backend):
+    """`run_lookups` for `ancillary_specs`."""
+    return run_lookups(ancillary_specs(), source_ids, backend)
 
 
 # ---------------------------------------------------------------------------
@@ -518,7 +772,10 @@ def match_separations(cone, targets, cfg):
     Join cone-search results to their targets and compute match quantities.
 
     The Gaia position is moved from its reference epoch to the catalog epoch
-    (``cfg['epoch']``) along its proper motion before computing the separation.
+    (the target's ``catalog_epoch`` if ``targets`` has that column, otherwise
+    ``cfg['epoch']``) along its proper motion before computing the separation.
+    Where ``pmra``/``pmdec`` are null, ``pmra_all_source``/``pmdec_all_source``
+    are used if present (see `add_all_source_pm`).
     Sources without a proper motion are used at their DR4 position.
 
     Parameters
@@ -542,8 +799,14 @@ def match_separations(cone, targets, cfg):
 
     pmra = _filled(tbl['pmra'])
     pmdec = _filled(tbl['pmdec'])
+    if 'pmra_all_source' in tbl.colnames:     # see `add_all_source_pm`
+        missing = ~(np.isfinite(pmra) & np.isfinite(pmdec))
+        pmra = np.where(missing, _filled(tbl['pmra_all_source']), pmra)
+        pmdec = np.where(missing, _filled(tbl['pmdec_all_source']), pmdec)
     has_pm = np.isfinite(pmra) & np.isfinite(pmdec)
-    dt = cfg['epoch'] - _filled(tbl['ref_epoch'])     # yr
+    epoch = (_filled(tbl['catalog_epoch']) if 'catalog_epoch' in tbl.colnames
+             else cfg['epoch'])
+    dt = epoch - _filled(tbl['ref_epoch'])            # yr
     dra = np.where(has_pm, pmra * dt, 0.)             # mas, along RA
     ddec = np.where(has_pm, pmdec * dt, 0.)           # mas
     gaia = SkyCoord(_filled(tbl['ra']), _filled(tbl['dec']), unit='deg')
@@ -563,6 +826,49 @@ def match_separations(cone, targets, cfg):
     return tbl
 
 
+def unmatched_targets(gaia_cone, targets, cfg):
+    """Ids of the targets with no 1to1 match (`select_one_to_one`)."""
+    best = select_one_to_one(match_separations(gaia_cone, targets, cfg), cfg,
+                             manual=False)
+    ids = np.asarray(targets[cfg['id_col']])
+    return ids[~np.isin(ids, np.asarray(best[cfg['id_col']]))]
+
+
+def assign_epochs(gaia_cone, targets, cfg):
+    """
+    ``targets`` with a ``catalog_epoch`` column: ``cfg['epoch']``, or for
+    targets with no 1to1 match at that epoch, the first of
+    ``cfg['fallback_epochs']`` at which they have one. Hosts with a manual
+    match that gives an epoch get that epoch.
+    """
+    targets = targets.copy()
+    targets['catalog_epoch'] = np.full(len(targets), cfg['epoch'])
+    manual_epoch = np.array(
+        [manual_match(cfg, h)[1] or np.nan
+         for h in np.asarray(targets[cfg['host_col']]).astype(str)], float)
+    has_manual = np.isfinite(manual_epoch)
+    if not cfg.get('fallback_epochs'):
+        targets['catalog_epoch'][has_manual] = manual_epoch[has_manual]
+        return targets
+    ids = np.asarray(targets[cfg['id_col']])
+    todo = np.isin(ids, unmatched_targets(gaia_cone, targets, cfg))
+    for epoch in cfg['fallback_epochs']:
+        trial = targets.copy()
+        trial['catalog_epoch'][todo] = epoch
+        newly = todo & ~np.isin(ids, unmatched_targets(gaia_cone, trial, cfg))
+        targets['catalog_epoch'][newly] = epoch
+        todo &= ~newly
+        print('{0} targets matched with their position taken as J{1}'.format(
+            int(newly.sum()), epoch))
+    targets['catalog_epoch'][has_manual] = manual_epoch[has_manual]
+    return targets
+
+
+def fallback_cfg(cfg):
+    """``cfg`` with the cone radius of the fallback-epoch cone search."""
+    return dict(cfg, cone_radius=cfg['fallback_cone_radius'])
+
+
 def count_within(ids, sep, radius):
     """For each row, the number of rows with the same id within ``radius``."""
     _, inverse = np.unique(np.asarray(ids), return_inverse=True)
@@ -570,14 +876,64 @@ def count_within(ids, sep, radius):
     return counts[inverse].astype(np.int16)
 
 
-def select_one_to_one(matches, cfg):
+def allowed_mag_diff(matches, cfg):
+    """
+    The range of ``mag_diff`` (G - catalog magnitude) accepted by
+    `select_one_to_one`.
+
+    Normally +-`MAX_MAG_DIFF`. For a V-band catalog (``cfg['mag_band'] ==
+    'V'``), red stars are much brighter in G than in V, so the lower limit
+    is moved down by the G - V expected from the source's BP - RP
+    (`G_MINUS_V_COEFFS`, with BP - RP clipped to its valid range) when that
+    is negative. The window is never narrowed; sources without BP - RP get
+    the normal window.
+
+    Returns
+    -------
+    lo, hi : `~numpy.ndarray`
+    """
+    n = len(matches)
+    lo = np.full(n, -MAX_MAG_DIFF)
+    hi = np.full(n, MAX_MAG_DIFF)
+    if cfg.get('mag_band') == 'V' and 'bp_rp' in matches.colnames:
+        bp_rp = np.clip(_filled(matches['bp_rp']), *G_MINUS_V_BP_RP_RANGE)
+        g_minus_v = np.polynomial.polynomial.polyval(bp_rp, G_MINUS_V_COEFFS)
+        lo += np.minimum(np.nan_to_num(g_minus_v, nan=0.), 0.)
+    return lo, hi
+
+
+def manual_match(cfg, host):
+    """(source_id, epoch) of ``host``'s manual match; (-1, None) if none."""
+    value = (cfg.get('manual_matches') or {}).get(host, -1)
+    return tuple(value) if isinstance(value, (tuple, list)) else (value, None)
+
+
+def manual_rows(matches, cfg):
+    """Rows of ``matches`` that are a manual match
+    (``cfg['manual_matches']``)."""
+    hosts = np.asarray(matches[cfg['host_col']]).astype(str)
+    want = np.array([manual_match(cfg, h)[0] for h in hosts], dtype=np.int64)
+    return want == np.asarray(matches['source_id'], dtype=np.int64)
+
+
+def select_one_to_one(matches, cfg, manual=True):
     """
     Adopt one Gaia source per target.
 
     The adopted source is the nearest one within ``cfg['match_radius']`` whose
-    G magnitude agrees with the catalog magnitude to within `MAX_MAG_DIFF`.
+    G magnitude agrees with the catalog magnitude (to within `MAX_MAG_DIFF`,
+    or the colour-dependent window of `allowed_mag_diff` for V).
+    Targets with no such source may instead adopt the nearest source with no
+    ``mag_diff`` (no catalog magnitude or no G) if it is within
+    `MAX_SEP_NO_MAG`, with ``match_type`` = 'sep'.
     If several hosts (``cfg['host_col']``) adopt the same Gaia source, it is
     kept only for the nearest host and flagged as ``contested``.
+
+    Hosts in ``cfg['manual_matches']`` instead get the source listed there
+    (if it is in ``matches``, at any separation), with ``match_type`` =
+    'manual'; set ``manual=False`` to ignore them (used while deciding
+    which targets need wider searches). Everything else has
+    ``match_type`` = 'magsep' (or 'sep', above).
 
     Blends are not removed here; see `contamination`.
 
@@ -594,8 +950,17 @@ def select_one_to_one(matches, cfg):
         One row per matched target.
     """
     sep = np.asarray(matches['ang_dist'])
-    dmag = np.abs(_filled(matches['mag_diff']))
-    ok = (sep <= cfg['match_radius']) & (dmag <= MAX_MAG_DIFF)   # NaN fails
+    dmag = _filled(matches['mag_diff'])
+    lo, hi = allowed_mag_diff(matches, cfg)
+    in_radius = sep <= cfg['match_radius']
+    mag_ok = in_radius & (dmag >= lo) & (dmag <= hi)     # NaN fails
+    # separation-only fallback, just for targets with no magnitude-checked
+    # match (a G-less duplicate must not beat a magnitude-checked source)
+    ids = np.asarray(matches[cfg['id_col']])
+    has_mag_ok = np.isin(ids, ids[mag_ok])
+    sep_only = (np.isnan(dmag) & (sep <= MAX_SEP_NO_MAG) & in_radius
+                & ~has_mag_ok)
+    ok = mag_ok | sep_only
 
     best = matches[ok]
     best.sort([cfg['id_col'], 'ang_dist'])
@@ -614,6 +979,18 @@ def select_one_to_one(matches, cfg):
                           minlength=len(sids))
     best['contested'] = n_hosts[inverse] > 1
     best = best[host == winner]
+    best['match_type'] = np.where(np.isnan(_filled(best['mag_diff'])),
+                                  'sep', 'magsep').astype('U6')
+
+    is_manual = manual_rows(matches, cfg) if manual else np.zeros(
+        len(matches), bool)
+    if is_manual.any():
+        forced = _first_per_group(matches[is_manual], cfg['id_col'])
+        forced['contested'] = False
+        forced['match_type'] = np.full(len(forced), 'manual', dtype='U6')
+        ids = np.asarray(forced[cfg['id_col']])
+        best = vstack([best[~np.isin(np.asarray(best[cfg['id_col']]), ids)],
+                       forced[best.colnames]], metadata_conflicts='silent')
 
     best.sort(cfg['id_col'])
     return best
@@ -660,23 +1037,6 @@ def contamination(cone, best, id_col, flux, radius=CONTAM_RADIUS):
     matched = np.bincount(idx, weights=flux * is_match, minlength=len(best))
     with np.errstate(invalid='ignore', divide='ignore'):
         return np.where(total > 0, 1. - matched / total, np.nan)
-
-
-def check_contamination(best):
-    """Print a comparison of the all_source and gaia_source contamination."""
-    diff = best['contamination'] - best['contamination_gs']
-    diff = diff[np.isfinite(diff)]
-    print('contamination check (all_source - gaia_source), {0} targets:'
-          .format(len(diff)))
-    print('  median |difference| = {0:.4f}'.format(np.median(np.abs(diff))))
-    print('  fraction > 0.05     = {0:.4f}'.format(np.mean(np.abs(diff) > 0.05)))
-    print('  discrepant (> {0})  = {1}'.format(
-        CONTAM_DISCREPANT, int(np.sum(best['contam_discrepant']))))
-    n_low = int(np.sum(diff < -0.01))
-    if n_low:
-        warnings.warn('{0} targets have lower all_source than gaia_source '
-                      'contamination; all_source should include every '
-                      'gaia_source neighbour'.format(n_low))
 
 
 def _members_string(source_ids, members):
@@ -775,24 +1135,86 @@ def summarize_ancillary(source_ids, results):
             members[n] = _ids(vari, _filled(vari['in_vari_' + n], False, bool))
     anc['vari_tables'] = _members_string(source_ids, members)
 
-    # exoplanet candidates; FITS has no null boolean, so the column is left
-    # out entirely when the table was not available
+    # Gaia exoplanet candidates; the columns are left out entirely when the
+    # table was not available
     cand = results.get(EXOPLANET_CANDIDATES_TABLE)
     if cand is not None:
-        anc['in_exoplanet_candidates'] = np.isin(source_ids, _ids(cand))
+        status, known = gaia_planet_status(source_ids, cand)
+        anc['gaia_planet_status'] = status
+        anc['gaia_known_system'] = known
     return anc
+
+
+def gaia_planet_status(source_ids, cand):
+    """
+    Planet status of each source from the gaia_exoplanet_candidates table.
+
+    Each row of the table gets a status:
+
+    * ``confirmed``: ``gaia_confirmed_id`` is set (this has the final say,
+      whatever ``comments`` holds, e.g. Gaia-3);
+    * ``falsepositive``: ``comments`` is one of `GAIA_FALSE_POSITIVE_COMMENTS`;
+    * ``candidate``: anything else.
+
+    A source gets the best (`PLANET_STATUS`) status among its rows, except
+    that a source with a ``known_system`` in any row gets ``none``: the
+    column is reserved for planets found in the Gaia data. Planets Gaia
+    confirmed (``gaia_confirmed_id``) stay ``confirmed`` even with a
+    ``known_system`` (e.g. Gaia-4, Gaia-6).
+
+    Parameters
+    ----------
+    source_ids : array-like
+        Sorted unique source ids.
+    cand : `~astropy.table.Table`
+        Rows of gaia_exoplanet_candidates with ``source_id`` and
+        `EXOPLANET_CANDIDATES_COLUMNS`.
+
+    Returns
+    -------
+    status : `~numpy.ndarray` of str
+    known_system : `~numpy.ndarray` of str
+        The source's ``known_system`` ('' if none).
+    """
+    source_ids = np.asarray(source_ids)
+    sid = np.asarray(cand['source_id'])
+    confirmed = np.char.strip(_filled(cand['gaia_confirmed_id'], '', str)) != ''
+    comments = np.char.upper(np.char.strip(_filled(cand['comments'], '', str)))
+    known = np.char.strip(_filled(cand['known_system'], '', str))
+    row_status = np.where(confirmed, 'confirmed', np.where(
+        np.isin(comments, GAIA_FALSE_POSITIVE_COMMENTS), 'falsepositive',
+        'candidate'))
+    rank = np.array([PLANET_STATUS.index(x) for x in row_status], dtype=int)
+
+    best = np.full(len(source_ids), PLANET_STATUS.index('none'))
+    known_of = np.full(len(source_ids), '', dtype=object)
+    rows = np.searchsorted(source_ids, sid)
+    ok = (rows < len(source_ids)) & (source_ids[np.clip(rows, 0, len(source_ids) - 1)] == sid)
+    np.minimum.at(best, rows[ok], rank[ok])
+    for r, k in zip(rows[ok], known[ok]):
+        if k and not known_of[r]:
+            known_of[r] = k
+    has_known = known_of != ''
+    best[has_known & (best != PLANET_STATUS.index('confirmed'))] = \
+        PLANET_STATUS.index('none')
+    status = np.array(PLANET_STATUS)[best]
+    width = max([len(k) for k in known_of] + [1])
+    return status, known_of.astype('U{0}'.format(width))
 
 
 def output_columns(cfg, one_to_one=False):
     """Ordered output column names for a radius table or the 1to1 table."""
     cols = ([cfg['id_col']] + cfg['other_id_cols']
-            + [cfg['ra_col'], cfg['dec_col'], cfg['mag_col'], 'planet_status']
-            + ['source_id', 'ra', 'dec', 'pmra', 'pmdec', 'parallax', 'ruwe',
+            + [cfg['ra_col'], cfg['dec_col'], cfg['mag_col'],
+               'nasa_planet_status']
+            + (['catalog_epoch'] if cfg.get('fallback_epochs') else [])
+            + ['source_id', 'match_table', 'match_type', 'ra', 'dec', 'pmra', 'pmdec',
+               'parallax', 'ruwe',
                'phot_g_mean_mag', 'bp_rp']
             + ['ang_dist', 'pm_corrected', 'mag_diff',
                'n_gaia_1arcsec', 'n_gaia_4arcsec'])
     if one_to_one:
-        cols += ['contamination', 'contested']
+        cols += ['contamination_1arcsec', 'contamination_4arcsec', 'contested']
     else:
         cols += ['in_1to1']
     cols += (['non_single_star', 'nss_tables', 'nss_solution_types',
@@ -800,15 +1222,15 @@ def output_columns(cfg, one_to_one=False):
               'has_rvs_orbit']
              + [c for c in FLAG_COLUMNS if c != 'non_single_star']
              + ['ap_tables', 'has_vari', 'vari_tables',
-                'in_exoplanet_candidates'])
+                'gaia_planet_status'])
     return cols
 
 
-def _finalize(tbl, cfg, catalog, columns):
+def _finalize(tbl, cfg, catalog, columns, release=RELEASE):
     """Select and order ``columns``, and attach units and descriptions.
 
-    Columns missing from ``tbl`` are skipped (e.g. in_exoplanet_candidates
-    when that table was not available, or planet_status for exoplanets).
+    Columns missing from ``tbl`` are skipped (e.g. gaia_planet_status when
+    the gaia_exoplanet_candidates table was not available).
     """
     tbl = tbl[[c for c in columns if c in tbl.colnames]]
     name = {'kepler': 'KIC', 'k2': 'EPIC', 'exoplanets': 'NASA Exoplanet '
@@ -829,8 +1251,8 @@ def _finalize(tbl, cfg, catalog, columns):
             tbl[col].unit = units[col]
         if col in descriptions:
             tbl[col].description = descriptions[col]
-    tbl.meta = {'CATALOG': catalog, 'GAIA_DR': 'DR4',
-                'CAT_EPOC': cfg['epoch'], 'GAIA_EPO': 2017.5}
+    tbl.meta = {'CATALOG': catalog, 'GAIA_DR': release['name'],
+                'CAT_EPOC': cfg['epoch'], 'GAIA_EPO': release['epoch']}
     return tbl
 
 
@@ -897,39 +1319,98 @@ def make_debug(best, cfg, validation, previous=None):
         One row per one-to-one match.
     """
     id_col = cfg['id_col']
-    debug = best[[id_col, 'source_id', 'ang_dist', 'mag_diff', 'contamination',
-                  'contamination_gs', 'contam_discrepant']]
+    debug = best[[id_col, 'source_id', 'match_table', 'match_type', 'ang_dist',
+                  'mag_diff', 'contamination_1arcsec',
+                  'contamination_4arcsec']]
     sid = np.asarray(debug['source_id'])
 
-    # DR4 -> DR3: the nearest probable match
-    dr3 = validation['dr3_neighbourhood']
-    dr3 = dr3[_filled(dr3['probable_match'], False, bool)]
-    dr3.sort(['source_id', 'angular_distance'])
-    dr3 = _first_per_group(dr3, 'source_id')
-    debug['dr3_source_id'] = _lookup(sid, dr3, 'dr3_source_id', -1)
-    debug['dr3_ang_dist'] = _lookup(sid, dr3, 'angular_distance', np.nan)
-
+    # DR3 ids to check against: NASA's, and the previous pipeline's
+    references = {}
     if 'gaia_dr3_id_nasa' in best.colnames:
-        debug['gaia_dr3_id_nasa'] = best['gaia_dr3_id_nasa']
-        debug['dr3_check_nasa'] = compare_ids(
-            debug['dr3_source_id'], _gaia_id(best['gaia_dr3_id_nasa']), -1)
-
+        references['nasa'] = _gaia_id(best['gaia_dr3_id_nasa'])
     if previous is not None:
         prev = dict(zip(np.asarray(previous[id_col]).tolist(),
                         np.asarray(previous['source_id']).tolist()))
-        debug['dr3_source_id_previous'] = np.array(
+        references['previous'] = np.array(
             [prev.get(t, -1) for t in np.asarray(debug[id_col]).tolist()],
             dtype=np.int64)
+
+    # DR4 -> DR3: the nearest probable match or, failing that (bright stars
+    # often have none), the neighbour that kept the same source_id, or, if
+    # dr3_neighbourhood has neither, the DR4 source_id itself when it equals
+    # a reference DR3 id (the source kept its id)
+    dr3 = validation.get('dr3_neighbourhood')
+    if dr3 is None:
+        print('note: no dr3_neighbourhood; skipping the DR3 checks')
+    else:
+        dr3 = dr3.copy()
+        dr3.sort(['source_id', 'angular_distance'])
+        probable = _first_per_group(
+            dr3[_filled(dr3['probable_match'], False, bool)], 'source_id')
+        same = _first_per_group(
+            dr3[np.asarray(dr3['dr3_source_id']) == np.asarray(dr3['source_id'])],
+            'source_id')
+        p_id = _lookup(sid, probable, 'dr3_source_id', -1)
+        s_id = _lookup(sid, same, 'dr3_source_id', -1)
+        use_p = p_id != -1
+        unchanged = (~use_p & (s_id == -1)
+                     & np.any([sid == ref for ref in references.values()]
+                              + [np.zeros(len(sid), bool)], axis=0))
+        debug['dr3_source_id'] = np.where(
+            use_p, p_id, np.where(unchanged, sid, s_id)).astype(np.int64)
+        debug['dr3_ang_dist'] = np.where(
+            use_p, _lookup(sid, probable, 'angular_distance', np.nan),
+            _lookup(sid, same, 'angular_distance', np.nan))
+        debug['dr3_match_type'] = np.where(
+            use_p, 'probable', np.where(
+                s_id != -1, 'same_id',
+                np.where(unchanged, 'unchanged_id', 'none'))).astype('U12')
+        values, counts = np.unique(debug['dr3_match_type'], return_counts=True)
+        print('dr3_match_type: {0}'.format(', '.join(
+            '{0} {1}'.format(n, v) for v, n in zip(values, counts))))
+
+    if dr3 is not None and 'gaia_dr3_id_nasa' in best.colnames:
+        debug['gaia_dr3_id_nasa'] = best['gaia_dr3_id_nasa']
+        debug['dr3_check_nasa'] = compare_ids(
+            debug['dr3_source_id'], references['nasa'], -1)
+
+    if dr3 is not None and previous is not None:
+        debug['dr3_source_id_previous'] = references['previous']
         debug['dr3_check_previous'] = compare_ids(
             debug['dr3_source_id'], debug['dr3_source_id_previous'], -1)
 
-    if cfg['tmass_col']:
-        tmass = validation['tmass_psc_xsc_best_neighbour']
+    tmass = validation.get('tmass_psc_xsc_best_neighbour')
+    if cfg['tmass_col'] and tmass is None:
+        print('note: no tmass_psc_xsc_best_neighbour; skipping the 2MASS '
+              'check')
+    elif cfg['tmass_col']:
         debug[cfg['tmass_col']] = best[cfg['tmass_col']]
         debug['tmass_dr4'] = _tmass_id(
             _lookup(sid, tmass, 'original_ext_source_id', ''))
         debug['tmass_check'] = compare_ids(
             debug['tmass_dr4'], _tmass_id(best[cfg['tmass_col']]), '')
+
+    # Gaia candidates of known systems should be known planet hosts
+    if 'gaia_known_system' in best.colnames and \
+            'nasa_planet_status' in best.colnames:
+        known = np.asarray(best['gaia_known_system']).astype(str)
+        nasa = np.asarray(best['nasa_planet_status']).astype(str)
+        debug['nasa_planet_status'] = nasa
+        debug['gaia_known_system'] = known
+        debug['known_system_check'] = np.where(
+            known == '', 'no_known_system',
+            np.where(np.isin(nasa, ['confirmed', 'candidate']), 'agree',
+                     'disagree')).astype('U15')
+        bad = debug[debug['known_system_check'] == 'disagree']
+        if len(bad):
+            warnings.warn('{0} matched sources have a Gaia known_system but '
+                          'no NASA confirmed/candidate planet: {1}'.format(
+                              len(bad), ', '.join(
+                                  '{0} ({1})'.format(t, k) for t, k in zip(
+                                      bad[id_col][:10],
+                                      bad['gaia_known_system'][:10]))))
+    else:
+        print('note: no gaia_known_system; skipping the known_system check')
 
     for col in debug.colnames:
         if col.endswith('_check') or '_check_' in col:
@@ -939,8 +1420,8 @@ def make_debug(best, cfg, validation, previous=None):
     return debug
 
 
-def make_products(catalog, targets, gaia_cone, all_cone, ancillary,
-                  validation, previous=None):
+def make_products(catalog, targets, gaia_cone, ancillary,
+                  validation, previous=None, release=RELEASE):
     """
     Build the radius tables and the 1to1 table.
 
@@ -950,14 +1431,16 @@ def make_products(catalog, targets, gaia_cone, all_cone, ancillary,
         Key of `CATALOGS`.
     targets : `~astropy.table.Table`
         Output of `load_targets`.
-    gaia_cone, all_cone : `~astropy.table.Table`
-        Results of the ``gaia_source`` and ``all_source`` cone searches.
+    gaia_cone : `~astropy.table.Table`
+        Result of the ``gaia`` step.
     ancillary : `~astropy.table.Table`
         Output of `summarize_ancillary`.
     validation : dict
         Results of `validation_queries`, keyed by archive table name.
     previous : `~astropy.table.Table`, optional
         The previous (DR3) pipeline 1to1 table, for the debug table.
+    release : dict
+        Release settings recorded in the headers; see `RELEASE`.
 
     Returns
     -------
@@ -968,30 +1451,46 @@ def make_products(catalog, targets, gaia_cone, all_cone, ancillary,
     cfg = CATALOGS[catalog]
     id_col = cfg['id_col']
 
+    targets = assign_epochs(gaia_cone, targets, cfg)
+    if 'match_table' not in gaia_cone.colnames:
+        gaia_cone = gaia_cone.copy()
+        gaia_cone['match_table'] = np.full(len(gaia_cone), 'gaia_source')
     cone = match_separations(gaia_cone, targets, cfg)
+    in_gs = np.asarray(cone['match_table']).astype(str) == 'gaia_source'
+    # counts are of gaia_source sources only
     sep = np.asarray(cone['ang_dist'])
-    cone['n_gaia_1arcsec'] = count_within(cone[id_col], sep, 1.)
-    cone['n_gaia_4arcsec'] = count_within(cone[id_col], sep, 4.)
-    matches = join(cone[sep <= max(cfg['radii'])], ancillary,
+    gs_sep = np.where(in_gs, sep, np.inf)
+    cone['n_gaia_1arcsec'] = count_within(cone[id_col], gs_sep, 1.)
+    cone['n_gaia_4arcsec'] = count_within(cone[id_col], gs_sep, 4.)
+
+    # manual matches can be farther than the largest radius
+    matches = join(cone[(sep <= max(cfg['radii'])) | manual_rows(cone, cfg)],
+                   ancillary,
                    keys='source_id', join_type='left')
     matches.sort([id_col, 'ang_dist'])
 
     best = select_one_to_one(matches, cfg)
+    n_all = int(np.sum(np.asarray(best['match_table']).astype(str)
+                       == 'all_source'))
+    if n_all:
+        print('{0} targets matched to an all_source source not in '
+              'gaia_source'.format(n_all))
 
-    # contamination from all sources, and from gaia_source as a check
-    neighbours = match_separations(all_cone, targets, cfg)
-    quality = _filled(neighbours['quality_flag'], 0, np.int64)
-    neighbours = neighbours[(quality & BAD_QUALITY_BITS) == 0]
-    gmag = _filled(neighbours['phot_g_mean_mag'])
-    gmag = np.where(np.isfinite(gmag), gmag, _filled(neighbours['raw_g_mean_mag']))
-    best['contamination'] = contamination(neighbours, best, id_col,
-                                          10 ** (-0.4 * gmag))
-    best['contamination_gs'] = contamination(
-        cone, best, id_col, _filled(cone['phot_g_mean_flux']))
-    best['contam_discrepant'] = (np.abs(best['contamination']
-                                        - best['contamination_gs'])
-                                 > CONTAM_DISCREPANT)
-    check_contamination(best)
+    # contamination from the gaia_source neighbours, plus the matched source
+    # itself when it is an all_source one
+    near = cone[sep <= CONTAM_RADIUS]
+    near_gs = in_gs[sep <= CONTAM_RADIUS]
+    matched_of = dict(zip(np.asarray(best[id_col]).tolist(),
+                          np.asarray(best['source_id']).tolist()))
+    is_match = np.array([matched_of.get(t) == sid for t, sid in zip(
+        np.asarray(near[id_col]).tolist(),
+        np.asarray(near['source_id']).tolist())], dtype=bool)
+    neighbours = near[near_gs | is_match]
+    # from G magnitudes: a few sources have phot_g_mean_mag but no flux
+    flux = 10 ** (-0.4 * _filled(neighbours['phot_g_mean_mag']))
+    for radius in (1., CONTAM_RADIUS):
+        best['contamination_{0:g}arcsec'.format(radius)] = contamination(
+            neighbours, best, id_col, flux, radius=radius)
 
     adopted = set(zip(np.asarray(best[id_col]).tolist(),
                       np.asarray(best['source_id']).tolist()))
@@ -1003,11 +1502,12 @@ def make_products(catalog, targets, gaia_cone, all_cone, ancillary,
     for r in cfg['radii']:
         sub = matches[np.asarray(matches['ang_dist']) <= r]
         products['{0:g}arcsec'.format(r)] = _finalize(
-            sub, cfg, catalog, output_columns(cfg))
+            sub, cfg, catalog, output_columns(cfg), release)
     products['1to1'] = _finalize(best, cfg, catalog,
-                                 output_columns(cfg, one_to_one=True))
+                                 output_columns(cfg, one_to_one=True), release)
     debug = make_debug(best, cfg, validation, previous)
-    products['debug'] = _finalize(debug, cfg, catalog, debug.colnames)
+    products['debug'] = _finalize(debug, cfg, catalog, debug.colnames,
+                                  release)
     return products
 
 
@@ -1015,26 +1515,173 @@ def make_products(catalog, targets, gaia_cone, all_cone, ancillary,
 # Driver
 # ---------------------------------------------------------------------------
 
-STEPS = ['targets', 'gaia', 'allsource', 'ancillary', 'validation', 'combine']
+STEPS = ['targets', 'gaia', 'ancillary', 'validation', 'combine']
+
+DEFAULT_DATA_DIR = '/mnt/ceph/users/mbedell/gaia-kepler'
+DEFAULT_GAIA_ROOT = '/mnt/ceph/users/gaia/dr4'
 
 
-def run(catalog, steps=STEPS, data_dir='../data/', schema='gaiadr4',
-        skip_existing=False, chunk_size=25000):
-    """Run the requested ``steps`` for ``catalog``; see the module docstring."""
-    from gaia_crossmatch import run_upload_query
+def tables_used(cfg):
+    """Every archive table the pipeline reads for a catalog."""
+    return (['gaia_source', 'all_source_astrometry', 'all_source_photometry']
+            + list(ancillary_specs()) + list(validation_specs(cfg)))
 
+
+def _subset(upload, ids, cfg):
+    """Rows of ``upload`` whose target id is in ``ids``."""
+    return upload[np.isin(np.asarray(upload[cfg['id_col']]), ids)]
+
+
+def _replace_targets(cone, extra, ids, cfg):
+    """``cone`` with the rows of targets ``ids`` replaced by ``extra``."""
+    keep = ~np.isin(np.asarray(cone[cfg['id_col']]), ids)
+    return vstack([cone[keep], extra[cone.colnames]],
+                  metadata_conflicts='silent')
+
+
+def add_all_source_pm(cone, backend, targets, cfg):
+    """
+    ``cone`` with ``pmra_all_source`` and ``pmdec_all_source``: the
+    all_source_astrometry proper motion of the sources whose gaia_source
+    proper motion is null (null otherwise). Only sources whose G magnitude
+    passes their target's magnitude check (`allowed_mag_diff`) are looked
+    up, since only those can be adopted.
+
+    gaia_source leaves the proper motion null when a source's astrometry
+    comes from e.g. a non-single-star acceleration solution, as for several
+    bright nearby hosts; `match_separations` uses these columns to move such
+    sources to the catalog epoch. The published ``pmra``/``pmdec`` are not
+    changed.
+    """
+    cone = cone.copy()
+    n = len(cone)
+    missing = ~(np.isfinite(_filled(cone['pmra']))
+                & np.isfinite(_filled(cone['pmdec'])))
+    mag_of = dict(zip(np.asarray(targets[cfg['id_col']]).tolist(),
+                      _filled(targets[cfg['mag_col']]).tolist()))
+    mag_diff = (_filled(cone['phot_g_mean_mag'])
+                - np.array([mag_of.get(t, np.nan)
+                            for t in np.asarray(cone[cfg['id_col']]).tolist()]))
+    lo, hi = allowed_mag_diff(cone, cfg)
+    missing &= (mag_diff >= lo) & (mag_diff <= hi)
+    pm = {'pmra': np.full(n, np.nan), 'pmdec': np.full(n, np.nan)}
+    ids = np.unique(np.asarray(cone['source_id'])[missing])
+    found = (backend.lookup('all_source_astrometry', ids, ['pmra', 'pmdec'])
+             if len(ids) else None)
+    if found is not None and len(found):
+        for col in pm:
+            values = dict(zip(np.asarray(found['source_id']).tolist(),
+                              _filled(found[col]).tolist()))
+            pm[col] = np.array([values.get(sid, np.nan) if m else np.nan
+                                for sid, m in zip(
+                                    np.asarray(cone['source_id']).tolist(),
+                                    missing)])
+    for col, values in pm.items():
+        cone[col + '_all_source'] = np.ma.masked_invalid(values)
+    print('  all_source proper motion for {0} of {1} candidate sources with '
+          'none in gaia_source'.format(
+              len(np.unique(np.asarray(cone['source_id'])[
+                  np.isfinite(pm['pmra'])])), len(ids)))
+    return cone
+
+
+def add_all_source_matches(cone, targets, cfg, backend, upload):
+    """
+    ``cone`` (the gaia_source cone) with a ``match_table`` column, plus the
+    all_source sources not in gaia_source around every target that still
+    has no match (at any of its epochs; see `assign_epochs`).
+
+    Spurious candidates (`SPURIOUS_BIT`) are left out. This recovers stars
+    DR4 left out of gaia_source, e.g. both members of some duplicate pairs.
+    """
+    cone = cone.copy()
+    cone['match_table'] = np.full(len(cone), 'gaia_source', dtype='U11')
+    missing = unmatched_targets(cone, assign_epochs(cone, targets, cfg), cfg)
+    if not len(missing):
+        return cone
+    print('all_source cone search around {0} targets with no gaia_source '
+          'match ...'.format(len(missing)))
+    extra = backend.all_source_match_cone(cfg, _subset(upload, missing, cfg))
+    if extra is None:
+        print('note: no all_source tables; skipping the all_source match')
+        return cone
+    quality = _filled(extra['quality_flag'], 0, np.int64)
+    extra = extra[(quality & SPURIOUS_BIT) == 0]
+    extra['match_table'] = np.full(len(extra), 'all_source', dtype='U11')
+    for col in ('pmra', 'pmdec'):
+        extra[col + '_all_source'] = np.ma.masked_all(len(extra))
+    print('  {0} all_source rows added'.format(len(extra)))
+    return vstack([cone, extra[cone.colnames]], metadata_conflicts='silent')
+
+
+def _write(tbl, path):
+    """
+    Write ``tbl`` to ``path`` via a temporary file, so that an interrupted
+    job (e.g. preempted) never leaves a partial file that ``--skip-existing``
+    would reuse.
+    """
+    root, ext = os.path.splitext(path)
+    tmp = '{0}.tmp{1}{2}'.format(root, os.getpid(), ext)
+    tbl.write(tmp, overwrite=True)
+    os.replace(tmp, path)
+
+
+def _read_table(path):
+    """Read a table, with byte-string columns (as FITS gives) as str."""
+    tbl = Table.read(path)
+    tbl.convert_bytestring_to_unicode()
+    return tbl
+
+
+def run(catalog, backend, steps=STEPS, data_dir=DEFAULT_DATA_DIR,
+        skip_existing=False, release=RELEASE, max_hosts=None):
+    """
+    Run the requested ``steps`` for ``catalog``; see the module docstring.
+
+    Parameters
+    ----------
+    catalog : str
+        Key of `CATALOGS`.
+    backend : `LocalBackend` or `ArchiveBackend`
+        Where the Gaia queries run.
+    steps : list of str
+        Subset of `STEPS`.
+    data_dir : str
+        Directory for intermediate files and products.
+    skip_existing : bool
+        Reuse intermediate files already on disk.
+    release : dict
+        Release settings; ``release['tag']`` names the files
+        (``<catalog>_<tag>_*``).
+    max_hosts : int, optional
+        Keep only the targets of the first ``max_hosts`` hosts (for tests).
+        Applied when the targets step runs.
+
+    Returns
+    -------
+    dict
+        Wall-clock seconds spent in each step that ran.
+    """
+    timings = {}
+    clock = [time.time()]
+
+    def done(step):
+        now = time.time()
+        timings[step] = now - clock[0]
+        clock[0] = now
+        print('[{0}: {1:.1f} s]'.format(step, timings[step]), flush=True)
     cfg = CATALOGS[catalog]
 
     def path(name):
-        return os.path.join(data_dir, '{0}_dr4_{1}'.format(catalog, name))
+        return os.path.join(data_dir, '{0}_{1}_{2}'.format(
+            catalog, release['tag'], name))
 
     files = dict(targets=path('targets.ecsv'),
                  gaia=path('gaia_source_cone.fits'),
-                 allsource=path('all_source_cone.fits'),
                  ancillary=path('ancillary.fits'),
-                 validation=path('dr3_neighbourhood.fits'))
-    validation_files = {t: path(t + '.fits')
-                        for t in validation_queries(cfg, schema)}
+                 validation=path('dr3_neighbourhood.fits'),
+                 fallback=path('fallback_targets.ecsv'))
+    validation_files = {t: path(t + '.fits') for t in validation_specs(cfg)}
     # the previous (DR3) pipeline's 1to1 table, if present
     previous_file = os.path.join(data_dir, '{0}_dr3_1to1.fits'.format(catalog))
 
@@ -1047,67 +1694,90 @@ def run(catalog, steps=STEPS, data_dir='../data/', schema='gaiadr4',
         return True
 
     if todo('targets'):
-        load_targets(catalog).write(files['targets'], overwrite=True)
+        targets = load_targets(catalog)
+        if max_hosts:
+            hosts = np.asarray(targets[cfg['host_col']])
+            _, first = np.unique(hosts, return_index=True)
+            keep_hosts = hosts[np.sort(first)[:max_hosts]]
+            targets = targets[np.isin(hosts, keep_hosts)]
+        _write(targets, files['targets'])
+        done('targets')
 
-    targets = Table.read(files['targets'])
+    targets = _read_table(files['targets'])
     upload = targets[[cfg['id_col'], cfg['ra_col'], cfg['dec_col']]]
 
     if todo('gaia'):
         print('cone search of gaia_source around {0} targets ...'.format(
             len(upload)))
-        run_upload_query(gaia_source_query(cfg, schema), upload,
-                         upload_name='targets', chunk_size=chunk_size
-                         ).write(files['gaia'], overwrite=True)
-
-    if todo('allsource'):
-        print('cone search of all_source around {0} targets ...'.format(
-            len(upload)))
-        run_upload_query(all_source_query(cfg, schema), upload,
-                         upload_name='targets', chunk_size=chunk_size
-                         ).write(files['allsource'], overwrite=True)
+        cone = add_all_source_pm(backend.gaia_cone(cfg, upload), backend,
+                                 targets, cfg)
+        if cfg.get('fallback_epochs'):
+            missing = unmatched_targets(cone, targets, cfg)
+            _write(Table({cfg['id_col']: missing}), files['fallback'])
+            if len(missing):
+                print('wider ({0} arcsec) cone search around {1} targets with '
+                      'no match ...'.format(cfg['fallback_cone_radius'],
+                                            len(missing)))
+                cone = _replace_targets(cone, add_all_source_pm(
+                    backend.gaia_cone(fallback_cfg(cfg),
+                                      _subset(upload, missing, cfg)),
+                    backend, targets, cfg), missing, cfg)
+        cone = add_all_source_matches(cone, targets, cfg, backend, upload)
+        _write(cone, files['gaia'])
+        done('gaia')
 
     if todo('ancillary'):
-        matches = match_separations(Table.read(files['gaia']), targets, cfg)
-        near = np.asarray(matches['ang_dist']) <= max(cfg['radii'])
+        gaia = _read_table(files['gaia'])
+        matches = match_separations(gaia, assign_epochs(gaia, targets, cfg),
+                                    cfg)
+        near = ((np.asarray(matches['ang_dist']) <= max(cfg['radii']))
+                | manual_rows(matches, cfg))
         source_ids = np.unique(np.asarray(matches['source_id'][near]))
-        results = run_ancillary_queries(source_ids, schema)
-        summarize_ancillary(source_ids, results).write(files['ancillary'],
-                                                       overwrite=True)
+        results = run_ancillary_queries(source_ids, backend)
+        _write(summarize_ancillary(source_ids, results), files['ancillary'])
+        done('ancillary')
 
     if todo('validation'):
-        matches = match_separations(Table.read(files['gaia']), targets, cfg)
-        ids = Table({'source_id': np.unique(np.asarray(
-            select_one_to_one(matches, cfg)['source_id']))})
-        for table, query in validation_queries(cfg, schema).items():
-            print('querying {0} for {1} sources ...'.format(table, len(ids)))
-            run_upload_query(query, ids, upload_name='ids', chunk_size=200000
-                             ).write(validation_files[table], overwrite=True)
+        gaia = _read_table(files['gaia'])
+        matches = match_separations(gaia, assign_epochs(gaia, targets, cfg),
+                                    cfg)
+        ids = np.unique(np.asarray(
+            select_one_to_one(matches, cfg)['source_id']))
+        results = run_lookups(validation_specs(cfg), ids, backend)
+        for table, result in results.items():
+            if result is not None:
+                _write(result, validation_files[table])
+        done('validation')
 
     if 'combine' in steps:
-        validation = {t: Table.read(f) for t, f in validation_files.items()}
+        validation = {t: _read_table(f) for t, f in validation_files.items()
+                      if os.path.exists(f)}
         previous = None
         if os.path.exists(previous_file):
-            previous = Table.read(previous_file)
+            previous = _read_table(previous_file)
             previous = previous[[cfg['id_col'], 'source_id']]
         else:
             print('note: {0} not found; skipping the comparison with the '
                   'previous DR3 cross-match'.format(previous_file))
-        products = make_products(catalog, targets, Table.read(files['gaia']),
-                                 Table.read(files['allsource']),
-                                 Table.read(files['ancillary']),
-                                 validation, previous)
+        products = make_products(catalog, targets, _read_table(files['gaia']),
+                                 _read_table(files['ancillary']),
+                                 validation, previous, release)
         for suffix, tbl in products.items():
             out = path(suffix + '.fits')
-            tbl.write(out, overwrite=True)
+            _write(tbl, out)
             print('{0} rows, {1} targets -> {2}'.format(
                 len(tbl), len(np.unique(np.asarray(tbl[cfg['id_col']]))), out))
+        done('combine')
+
+    print('timings: ' + ', '.join('{0} {1:.1f} s'.format(k, v)
+                                  for k, v in timings.items()))
+    return timings
 
 
 def print_queries(catalog, schema='gaiadr4'):
-    """Print every ADQL query the pipeline would run for ``catalog``."""
+    """Print every ADQL query the archive backend would run for ``catalog``."""
     cfg = CATALOGS[catalog]
-    queries = {'gaia_source cone': gaia_source_query(cfg, schema),
-               'all_source cone': all_source_query(cfg, schema)}
+    queries = {'gaia_source cone': gaia_source_query(cfg, schema)}
     queries.update(ancillary_queries(schema))
     queries.update(validation_queries(cfg, schema))
     for name, query in queries.items():
@@ -1121,31 +1791,59 @@ def main():
     ap.add_argument('--catalog', required=True, choices=sorted(CATALOGS))
     ap.add_argument('--steps', nargs='+', choices=STEPS, default=STEPS,
                     help='steps to run (default: all)')
-    ap.add_argument('--data-dir', default='../data/')
-    ap.add_argument('--schema', default='gaiadr4',
-                    help='Gaia archive schema (default: gaiadr4)')
+    ap.add_argument('--data-dir', default=DEFAULT_DATA_DIR)
     ap.add_argument('--skip-existing', action='store_true',
                     help='reuse intermediate files already on disk')
-    ap.add_argument('--chunk-size', type=int, default=25000,
-                    help='targets per cone-search upload (default: 25000)')
-    ap.add_argument('--login', action='store_true',
-                    help='log in to the Gaia archive (recommended for '
-                         'kepler/k2)')
-    ap.add_argument('--user')
-    ap.add_argument('--credentials-file')
-    ap.add_argument('--dry-run', action='store_true',
-                    help='print the ADQL queries and exit')
+    ap.add_argument('--first-hosts', type=int, metavar='N',
+                    help='only the targets of the first N hosts, for tests '
+                         '(applied when the targets step runs)')
+    ap.add_argument('--backend', choices=['local', 'archive'],
+                    default='local',
+                    help='read the local Gaia files (default) or query the '
+                         'ESA archive')
+
+    loc = ap.add_argument_group('local backend')
+    loc.add_argument('--gaia-root', default=DEFAULT_GAIA_ROOT,
+                     help='local release directory (default: %(default)s)')
+    loc.add_argument('--workers', type=int, default=8,
+                     help='files read in parallel (default: 8)')
+    loc.add_argument('--progress-every', type=int, default=1000,
+                     help='log progress every N targets or source ids, and '
+                          'at least once a minute (default: 1000)')
+    loc.add_argument('--list-tables', action='store_true',
+                     help='print where each table was found and exit')
+
+    arc = ap.add_argument_group('archive backend')
+    arc.add_argument('--schema', default='gaiadr4',
+                     help='Gaia archive schema (default: gaiadr4)')
+    arc.add_argument('--chunk-size', type=int, default=25000,
+                     help='targets per cone-search upload (default: 25000)')
+    arc.add_argument('--login', action='store_true',
+                     help='log in to the Gaia archive (recommended for '
+                          'kepler/k2)')
+    arc.add_argument('--user')
+    arc.add_argument('--credentials-file')
+    arc.add_argument('--dry-run', action='store_true',
+                     help='print the ADQL queries and exit')
     args = ap.parse_args()
 
     if args.dry_run:
         print_queries(args.catalog, args.schema)
         return
-    if args.login:
-        from gaia_crossmatch import login_to_gaia
-        login_to_gaia(user=args.user, credentials_file=args.credentials_file)
-    run(args.catalog, steps=args.steps, data_dir=args.data_dir,
-        schema=args.schema, skip_existing=args.skip_existing,
-        chunk_size=args.chunk_size)
+    if args.backend == 'local':
+        backend = LocalBackend(args.gaia_root, workers=args.workers,
+                               progress_every=args.progress_every)
+        if args.list_tables:
+            backend.gaia.describe(tables_used(CATALOGS[args.catalog]))
+            return
+    else:
+        if args.login:
+            from gaia_crossmatch import login_to_gaia
+            login_to_gaia(user=args.user,
+                          credentials_file=args.credentials_file)
+        backend = ArchiveBackend(args.schema, args.chunk_size)
+    run(args.catalog, backend, steps=args.steps, data_dir=args.data_dir,
+        skip_existing=args.skip_existing, max_hosts=args.first_hosts)
 
 
 if __name__ == '__main__':
