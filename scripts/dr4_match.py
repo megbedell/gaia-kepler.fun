@@ -1096,7 +1096,16 @@ def select_one_to_one(matches, cfg, manual=True):
     `~astropy.table.Table`
         One row per matched target. ``meta['contested_ids']`` holds the ids
         of the targets dropped as contested.
+
+    Only gaia_source sources are considered: all_source sources that are not
+    in gaia_source (``match_table`` = 'all_source', see
+    `add_all_source_matches`) appear in the radius tables but are never
+    adopted. Nearly all of them are the losers of DR4 duplicate pairs, whose
+    astrometry is poor (median RUWE ~6 for Kepler).
     """
+    if 'match_table' in matches.colnames:
+        matches = matches[np.asarray(matches['match_table']).astype(str)
+                          == 'gaia_source']
     sep = np.asarray(matches['ang_dist'])
     dmag = _filled(matches['mag_diff'])
     lo, hi = allowed_mag_diff(matches, cfg)
@@ -1416,7 +1425,8 @@ def output_columns(cfg, one_to_one=False):
             + (['catalog_epoch'] if cfg.get('fallback_epochs') else [])
             + ['source_id', 'ra', 'dec', 'pmra', 'pmdec', 'parallax', 'ruwe',
                'phot_g_mean_mag', 'bp_rp']
-            + ['match_table', 'match_type', 'ang_dist', 'pm_corrected',
+            + ([] if one_to_one else ['match_table'])
+            + ['match_type', 'ang_dist', 'pm_corrected',
                'mag_diff', 'n_gaia_1arcsec', 'n_gaia_4arcsec'])
     if one_to_one:
         cols += ['contamination_{0:g}arcsec'.format(r) for r in CONTAM_RADII]
@@ -1524,8 +1534,7 @@ def make_debug(best, cfg, validation, previous=None):
         One row per one-to-one match.
     """
     id_col = cfg['id_col']
-    debug = best[[id_col, 'source_id', 'match_table', 'match_type', 'ang_dist',
-                  'mag_diff']
+    debug = best[[id_col, 'source_id', 'match_type', 'ang_dist', 'mag_diff']
                  + ['contamination_{0:g}arcsec'.format(r)
                     for r in CONTAM_RADII]]
     sid = np.asarray(debug['source_id'])
@@ -1676,15 +1685,9 @@ def make_products(catalog, targets, gaia_cone, ancillary,
     matches.sort([id_col, 'ang_dist'])
 
     best = select_one_to_one(matches, cfg)
-    n_all = int(np.sum(np.asarray(best['match_table']).astype(str)
-                       == 'all_source'))
-    if n_all:
-        print('{0} targets matched to an all_source source not in '
-              'gaia_source'.format(n_all))
 
-    # contamination from the gaia_source neighbours, plus the matched source
-    # itself when it is an all_source one, in apertures centred on the
-    # target's catalog position (as a light curve's aperture is)
+    # contamination from the gaia_source neighbours, in apertures centred on
+    # the target's catalog position (as a light curve's aperture is)
     max_r = max(CONTAM_RADII)
     near = cone[sep <= max_r]
     near_gs = in_gs[sep <= max_r]
@@ -1800,8 +1803,9 @@ def add_all_source_matches(cone, targets, cfg, backend, upload):
     has no match (at any of its epochs; see `assign_epochs`). Targets dropped
     as contested are not searched.
 
-    Spurious candidates (`SPURIOUS_BIT`) are left out. This recovers stars
-    DR4 left out of gaia_source, e.g. both members of some duplicate pairs.
+    Spurious candidates (`SPURIOUS_BIT`) are left out. These sources (stars
+    DR4 left out of gaia_source, mostly duplicate-pair losers) are listed in
+    the radius tables only; `select_one_to_one` never adopts them.
     """
     cone = cone.copy()
     cone['match_table'] = np.full(len(cone), 'gaia_source', dtype='U11')

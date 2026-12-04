@@ -57,9 +57,10 @@ Match summary
   with no match at J2015.5 (other than hosts dropped as contested) are 
   searched again out to 200 arcsec and retried with their position taken 
   to be at J2000.0. The epoch used is reported in catalog_epoch.
-* Hosts that still have no gaia_source match are also matched against
-  all_source sources that are not in gaia_source (excluding spurious 
-  candidates, quality_flag bit 4); see match_table.
+* Only gaia_source sources are adopted. all_source sources that are not
+  in gaia_source (mostly the losers of DR4 duplicate pairs, with poor
+  astrometry) are listed in the separation-based match table but are
+  never adopted here.
 * A few hosts have their match set by hand (match_type = manual), 
   overriding the automatic match, at any separation:
     HD 41004 A -> Gaia DR4 4794830231453653888 and
@@ -164,22 +165,13 @@ ruwe : Gaia DR4 renormalised unit weight error (float)
     Dimensionless.
 
 phot_g_mean_mag : Gaia DR4 G magnitude (float, Magnitude[mag])
-    For all_source matches, taken from all_source_photometry.
 
 bp_rp : Gaia DR4 BP - RP colour (float, Magnitude[mag])
-    For all_source matches, taken from all_source_photometry.
 	
 --------------------------------------------------------------------------------
 Match information columns
 --------------------------------------------------------------------------------
 	
-match_table : Gaia table the adopted source comes from (string)
-      gaia_source : the source is in gaia_source;
-      all_source  : the source is in all_source but not in gaia_source.
-                    all_source is searched only for targets with no
-                    gaia_source match, e.g. stars DR4 left out of
-                    gaia_source as the loser of a duplicate pair.
-
 match_type : How the source was adopted (string)
       magsep : nearest source passing the separation and magnitude checks;
       sep    : no magnitude to compare; adopted because it is within
