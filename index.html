@@ -57,6 +57,12 @@
               <a class="nav-link js-scroll-trigger" href="#kepler">Kepler</a>
             </li>
             <li class="nav-item">
+              <a class="nav-link js-scroll-trigger" href="#k2">K2</a>
+            </li>
+            <li class="nav-item">
+              <a class="nav-link js-scroll-trigger" href="#exoplanets">Exoplanets</a>
+            </li>
+            <li class="nav-item">
               <a class="nav-link js-scroll-trigger" href="#other">+</a>
             </li>
             <li class="nav-item">
@@ -94,7 +100,7 @@
         <div class="row">
           <div class="col-lg-8 mx-auto text-center">
 			<p class="text-faded mb-4"><b>This website provides</b> cross-matched catalogs of <i>Gaia</i> data for stars observed by <i>Kepler</i>/<i>K2</i>.</p>
-			<p class="text-faded mb-4"><h2><strong>198,057</strong></h2> <i>Kepler</i> targets currently have <i>Gaia</i> matches as of DR4.</p>
+			<p class="text-faded mb-4"><h2><strong>197,877</strong></h2> <i>Kepler</i> targets (99% of them) currently have <i>Gaia</i> matches as of DR4.</p>
 			<p class="text-faded mb-4">Scroll down to download the data as binary FITS tables ready to be read by <a href='http://www.astropy.org/'>Astropy</a>.</p>
 			<p class="text-faded mb-4">Website made by <a href='http://bedell.space'>Megan Bedell</a> (Flatiron Institute).</p>
           </div>
@@ -129,11 +135,68 @@
 				-->
         <div class="col-lg-12 text-center">
 		<p class="mb-4">
-			<b>DOWNLOAD DATA:</b> <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/kepler_dr4_20arcsec.fits">FITS (20" search radius)</a>, <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/kepler_dr4_4arcsec.fits">FITS (4" search radius)</a>, 
-			<a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/kepler_dr4_1arcsec.fits">FITS (1" search radius)</a>, <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/kepler_dr4_1to1.fits">FITS (one-to-one match)</a>
+			<b>DOWNLOAD DATA:</b> 
 		</p>
 		<p class="mb-4">
-			This is a cross-match with the NASA Exoplanet Archive <code>q1_q17_dr25_stellar</code> catalog consisting of all stellar targets with long-cadence observations from <i>Kepler</i>; see <a href='https://exoplanetarchive.ipac.caltech.edu/docs/API_keplerstellar_columns.html'>here</a> for detailed descriptions of the KIC data columns. Short descriptions of the other columns introduced by the Gaia cross-match are included in the FITS file, and more verbose documentation is coming soon.
+			All Gaia sources within a search radius: <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/kepler_dr4_20arcsec.fits">FITS (20" search radius)</a>, <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/kepler_dr4_4arcsec.fits">FITS (4" search radius)</a>, 
+			<a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/kepler_dr4_1arcsec.fits">FITS (1" search radius)</a>, <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/datamodel/kepler_dr4_radius.txt">DOCUMENTATION</a>
+		</p>
+		<p class="mb-4">
+			One-to-one match: <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/kepler_dr4_1to1.fits">FITS</a>, <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/datamodel/kepler_dr4_1to1.txt">DOCUMENTATION</a>
+		</p>
+		<p class="mb-4">
+			This is a cross-match with the NASA Exoplanet Archive <code>q1_q17_dr25_stellar</code> catalog consisting of all stellar targets with long-cadence observations from <i>Kepler</i>. Download the documentation for a full description of the table columns.
+		</p>
+        </div>
+      </div>
+  	</div>
+    </section>
+	
+    <section id="k2">
+      <div class="container">
+        <div class="row">
+          <div class="col-lg-12 text-center">
+            <h2 class="section-heading">K2</h2>
+            <hr class="my-4">
+        <div class="col-lg-12 text-center">
+		<p class="mb-4">
+			<b>DOWNLOAD DATA:</b> 
+		</p>
+		<p class="mb-4">
+			All Gaia sources within a search radius: <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/k2_dr4_20arcsec.fits">FITS (20" search radius)</a>, <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/k2_dr4_4arcsec.fits">FITS (4" search radius)</a>, 
+			<a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/k2_dr4_1arcsec.fits">FITS (1" search radius)</a>, <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/datamodel/k2_dr4_radius.txt">DOCUMENTATION</a>
+		</p>
+		<p class="mb-4">
+			One-to-one match: <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/k2_dr4_1to1.fits">FITS</a>, <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/datamodel/k2_dr4_1to1.txt">DOCUMENTATION</a>
+		</p>
+		<p class="mb-4">
+			This is a cross-match with the NASA Exoplanet Archive <code>k2targets</code> catalog consisting of all targets observe with aperture photometry in <i>K2</i>; see <a href='https://exoplanetarchive.ipac.caltech.edu/docs/API_k2_columns.html'>here</a> for detailed descriptions of the EPIC data columns. Download the documentation for a full description of the table columns.
+		</p>
+        </div>
+      </div>
+  	</div>
+    </section>
+	
+	
+    <section id="exoplanets">
+      <div class="container">
+        <div class="row">
+          <div class="col-lg-12 text-center">
+            <h2 class="section-heading">EXOPLANETS</h2>
+            <hr class="my-4">
+        <div class="col-lg-12 text-center">
+		<p class="mb-4">
+			<b>DOWNLOAD DATA:</b> 
+		</p>
+		<p class="mb-4">
+			All Gaia sources within a search radius:  
+			<a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/exoplanets_dr4_1arcsec.fits">FITS (1" search radius)</a>, <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/datamodel/exoplanets_dr4_radius.txt">DOCUMENTATION</a>
+		</p>
+		<p class="mb-4">
+			One-to-one match: <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/exoplanets_dr4_1to1.fits">FITS</a>, <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/datamodel/exoplanets_dr4_1to1.txt">DOCUMENTATION</a>
+		</p>
+		<p class="mb-4">
+			This is a cross-match with the NASA Exoplanet Archive <code>pscomppars</code> catalog consisting of all confirmed exoplanets, minus the Gaia-discovered ones; see <a href='https://exoplanetarchive.ipac.caltech.edu/docs/API_PS_columns.html'>here</a> for detailed descriptions of the EPIC data columns. Download the documentation for a full description of the table columns.
 		</p>
         </div>
       </div>
@@ -147,17 +210,20 @@
             <h2 class="section-heading">UPDATE HISTORY</h2>
             <hr class="my-4">
 		  <div class="col-lg-12 text-center">
+        <p class="mb-4">
         For continuity purposes, you can download previous versions of this crossmatch here!
-		
+		</p>
+        <p class="mb-4">		
 		Download the DR3 cross-matches (versioned to 06/15/2022) here:
+		</p>
         <p class="mb-4">
           <b>KEPLER:</b> <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/kepler_dr3_20arcsec.fits">FITS (20" search radius)</a>, <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/kepler_dr3_4arcsec.fits">FITS (4" search radius)</a>, 
           <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/kepler_dr3_1arcsec.fits">FITS (1" search radius)</a>, <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/kepler_dr3_good.fits">FITS (one-to-one match)</a>
         </p>
 		
-
+        <p class="mb-4">
         Download the DR2 cross-matches (versioned to 09/04/2019) here:
-
+		</p>
         <p class="mb-4">
           <b>KEPLER:</b> <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/kepler_dr2_20arcsec.fits">FITS (20" search radius)</a>, <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/kepler_dr2_4arcsec.fits">FITS (4" search radius)</a>, 
           <a href="https://users.flatironinstitute.org/~mbedell/gaia-kepler/kepler_dr2_1arcsec.fits">FITS (1" search radius)</a>
@@ -228,13 +294,12 @@
             This answer depends on your science goals. If you want a direct and high-confidence match between single Kepler sources and single Gaia sources, you want the "one-to-one" table. If you want to include Kepler sources that are resolved into multiple Gaia counterparts, the 1" or 4" radius cross-matches are the best choice. If you want to be aware of any Gaia source that may fall within the Kepler PSF for a given KIC, the 20" radius match will include them all.
           </p>
           <p class="mb-4">
-            <b>How was the one-to-one table made?</b>
-            KICs that made it into the one-to-one table have only one Gaia source within 1" (after propagating proper motion corrections to account for the difference in reference epoch between catalogs). Also, the match must have a (G - K) magnitude difference of less than 2 mag, and an angular separation between Gaia and Kepler sources of less than 1 arcsecond. This isn't a totally foolproof method but it should cut out most bad matches (at the slight penalty of dropping some good matches).
-            There are about 2000 Kepler sources with one or more Gaia matches within 1" that got dropped from the one-to-one table one or more of the above reasons; you can still find them all in the 1" search radius cross-match catalog.
+            <b>What is the one-to-one table?</b>
+            The one-to-one table is meant to capture only the matches where there's little ambiguity about the correct Gaia source. This does still include matches where there are multiple nearby Gaia sources that are blended together in the Kepler aperture; if you want to filter those cases out, make a cut using the contamination fraction columns. A summary of how the one-to-one matches are determined is given in the documentation.
           </p>   
           <p class="mb-4">
             <b>Why is there Gaia information missing from this table?</b>
-            The Gaia columns included in this cross-match are limited to the <code>gaia_source_lite</code> catalog. If you want more information or some auxilary data (e.g. RVS or XP spectra), currently you'll need to save the source IDs that you want and query <a href="https://gea.esac.esa.int/archive/">the Gaia archive</a> for them.
+            Only a very limited subset of Gaia columns are included natively in this cross-match simply because there is so much in Gaia! The focus for these tables was to provide the most fundamental astrometric information (e.g. parallax and proper motion) as well as a top-level summary of what other data is available in Gaia for a given source (including RVS and XP spectra, epoch photometry, orbital fits, and much much more). If you want more information or some auxilary data, currently you'll need to save the source IDs that you want and query <a href="https://gea.esac.esa.int/archive/">the Gaia archive</a> for them.
           </p>   
           <p class="mb-4">
             <b>What about a TESS crossmatch?</b>
