@@ -85,6 +85,7 @@ __all__ = ['CATALOGS', 'load_targets', 'cone_query', 'ancillary_specs',
 #: are cone searched again out to ``fallback_cone_radius`` and retried with
 #: their position taken to be at each of these epochs in turn (see
 #: `assign_epochs`); the epoch used is reported as ``catalog_epoch``.
+#: Targets dropped as contested at ``epoch`` are not retried.
 CATALOGS = {
     'kepler': dict(
         id_col='kepid', host_col='kepid', other_id_cols=['tm_designation'],
@@ -258,15 +259,15 @@ COLUMN_DESCRIPTIONS = {
                    'gaia_source (used only for targets with no gaia_source '
                    'match, e.g. stars DR4 left out of gaia_source as the '
                    'loser of a duplicate pair)',
-    'contamination_1arcsec': 'Fraction of the G flux of gaia_source sources '
-                             'within 1 arcsec of the target that is not from '
-                             'the matched source',
-    'contamination_4arcsec': 'Fraction of the G flux of gaia_source sources '
-                             'within 4 arcsec of the target that is not from '
-                             'the matched source',
-    'contamination_20arcsec': 'Fraction of the G flux of gaia_source sources '
-                              'within 20 arcsec of the target that is not '
-                              'from the matched source',
+    'contamination_1arcsec': 'Fraction of the G flux within 1 arcsec of '
+                             'the target that is not from the matched '
+                             'source',
+    'contamination_4arcsec': 'Fraction of the G flux within 4 arcsec of '
+                             'the target that is not from the matched '
+                             'source',
+    'contamination_20arcsec': 'Fraction of the G flux within 20 arcsec of '
+                              'the target that is not from the matched '
+                              'source',
     'dr3_source_id': 'DR3 counterpart of the DR4 source (dr3_neighbourhood, '
                      'probable_match, nearest); -1 if none',
     'dr3_ang_dist': 'Separation between the DR4 source and its DR3 '
@@ -281,8 +282,6 @@ COLUMN_DESCRIPTIONS = {
                  '(tmass_psc_xsc_best_neighbour)',
     'tmass_check': 'tmass_dr4 vs the catalog 2MASS designation: agree, '
                    'disagree, no_match or no_reference',
-    'contested': 'Another target also matched this Gaia source and was '
-                 'dropped as farther away',
     'non_single_star': 'Bitmask: 1 astrometric, 2 spectroscopic, 4 eclipsing, '
                        '8 resolved binary',
     'nss_tables': 'Non-single-star tables containing this source',
@@ -863,20 +862,31 @@ def match_separations(cone, targets, cfg):
     return tbl
 
 
-def unmatched_targets(gaia_cone, targets, cfg):
-    """Ids of the targets with no 1to1 match (`select_one_to_one`)."""
+def unmatched_targets(gaia_cone, targets, cfg, include_contested=False):
+    """
+    Ids of the targets with no 1to1 match (`select_one_to_one`).
+
+    Targets dropped as contested are left out unless ``include_contested``:
+    they have a match that another host claims too, so a wider search (the
+    fallback epochs, the all_source match) must not give them a new one.
+    """
     best = select_one_to_one(match_separations(gaia_cone, targets, cfg), cfg,
                              manual=False)
     ids = np.asarray(targets[cfg['id_col']])
-    return ids[~np.isin(ids, np.asarray(best[cfg['id_col']]))]
+    matched = np.asarray(best[cfg['id_col']])
+    if not include_contested:
+        matched = np.concatenate([matched, best.meta['contested_ids']])
+    return ids[~np.isin(ids, matched)]
 
 
 def assign_epochs(gaia_cone, targets, cfg):
     """
     ``targets`` with a ``catalog_epoch`` column: ``cfg['epoch']``, or for
     targets with no 1to1 match at that epoch, the first of
-    ``cfg['fallback_epochs']`` at which they have one. Hosts with a manual
-    match that gives an epoch get that epoch.
+    ``cfg['fallback_epochs']`` at which they have one (not counting a match
+    contested by another host). Targets dropped as contested at
+    ``cfg['epoch']`` keep it. Hosts with a manual match that gives an epoch
+    get that epoch.
     """
     targets = targets.copy()
     targets['catalog_epoch'] = np.full(len(targets), cfg['epoch'])
@@ -892,7 +902,9 @@ def assign_epochs(gaia_cone, targets, cfg):
     for epoch in cfg['fallback_epochs']:
         trial = targets.copy()
         trial['catalog_epoch'][todo] = epoch
-        newly = todo & ~np.isin(ids, unmatched_targets(gaia_cone, trial, cfg))
+        # a target contested at this epoch is not counted as matched by it
+        newly = todo & ~np.isin(ids, unmatched_targets(
+            gaia_cone, trial, cfg, include_contested=True))
         targets['catalog_epoch'][newly] = epoch
         todo &= ~newly
         print('{0} targets matched with their position taken as J{1}'.format(
@@ -1059,8 +1071,10 @@ def select_one_to_one(matches, cfg, manual=True):
     Targets with no such source may instead adopt the nearest source with no
     ``mag_diff`` (no catalog magnitude or no G) if it is within
     `MAX_SEP_NO_MAG`, with ``match_type`` = 'sep'.
-    If several hosts (``cfg['host_col']``) adopt the same Gaia source, it is
-    kept only for the nearest host and flagged as ``contested``.
+    If several hosts (``cfg['host_col']``) adopt the same Gaia source, the
+    source is contested and none of those hosts gets a match (a host does not
+    fall back to its next candidate). A manual match counts as a claim on its
+    source, but is itself always kept.
 
     Hosts in ``cfg['manual_matches']`` instead get the source listed there
     (if it is in ``matches``, at any separation), with ``match_type`` =
@@ -1080,7 +1094,8 @@ def select_one_to_one(matches, cfg, manual=True):
     Returns
     -------
     `~astropy.table.Table`
-        One row per matched target.
+        One row per matched target. ``meta['contested_ids']`` holds the ids
+        of the targets dropped as contested.
     """
     sep = np.asarray(matches['ang_dist'])
     dmag = _filled(matches['mag_diff'])
@@ -1140,20 +1155,6 @@ def select_one_to_one(matches, cfg, manual=True):
     best = _first_per_group(best, cfg['id_col'])
     best.remove_columns(['_tied', '_mag_off'])
 
-    # resolve one Gaia source claimed by more than one host (exact ties in
-    # separation, e.g. duplicate catalog entries, go to the lowest id)
-    best.sort(['source_id', 'ang_dist', cfg['id_col']])
-    sid = np.asarray(best['source_id'])
-    host = np.asarray(best[cfg['host_col']]).astype(str)
-    sids, first, inverse = np.unique(sid, return_index=True,
-                                     return_inverse=True)
-    winner = host[first][inverse]                 # nearest host per source
-    pair = np.char.add(np.char.add(sid.astype(str), ' '), host)
-    _, first_pair = np.unique(pair, return_index=True)  # distinct (source, host)
-    n_hosts = np.bincount(np.searchsorted(sids, sid[first_pair]),
-                          minlength=len(sids))
-    best['contested'] = n_hosts[inverse] > 1
-    best = best[host == winner]
     best['match_type'] = np.where(
         best['_tmass'], '2mass',
         np.where(np.isnan(_filled(best['mag_diff'])), 'sep', 'magsep')
@@ -1162,15 +1163,37 @@ def select_one_to_one(matches, cfg, manual=True):
 
     is_manual = manual_rows(matches, cfg) if manual else np.zeros(
         len(matches), bool)
+    forced = None
     if is_manual.any():
         forced = _first_per_group(matches[is_manual], cfg['id_col'])
-        forced['contested'] = False
         forced['match_type'] = np.full(len(forced), 'manual', dtype='U6')
         ids = np.asarray(forced[cfg['id_col']])
-        best = vstack([best[~np.isin(np.asarray(best[cfg['id_col']]), ids)],
-                       forced[best.colnames]], metadata_conflicts='silent')
+        best = best[~np.isin(np.asarray(best[cfg['id_col']]), ids)]
+
+    # a Gaia source adopted by more than one host is contested and dropped
+    # for all of them; a manual match counts as a claim but is always kept
+    claims = [best] + ([forced] if forced is not None else [])
+    sid = np.concatenate([np.asarray(t['source_id']) for t in claims])
+    host = np.concatenate([np.asarray(t[cfg['host_col']]).astype(str)
+                           for t in claims])
+    pair = np.char.add(np.char.add(sid.astype(str), ' '), host)
+    _, first_pair = np.unique(pair, return_index=True)  # distinct (source, host)
+    sids, n_hosts = np.unique(sid[first_pair], return_counts=True)
+    contested = np.isin(np.asarray(best['source_id']), sids[n_hosts > 1])
+    if contested.any():
+        print('{0} targets dropped from the 1to1 match because another host '
+              'adopted the same Gaia source: {1}'.format(
+                  int(contested.sum()), ', '.join(
+                      str(t) for t in best[cfg['id_col']][contested][:10])
+                  + (', ...' if contested.sum() > 10 else '')))
+    contested_ids = np.unique(np.asarray(best[cfg['id_col']])[contested])
+    best = best[~contested]
+    if forced is not None:
+        best = vstack([best, forced[best.colnames]],
+                      metadata_conflicts='silent')
 
     best.sort(cfg['id_col'])
+    best.meta['contested_ids'] = contested_ids
     return best
 
 
@@ -1381,19 +1404,22 @@ def gaia_planet_status(source_ids, cand):
 
 
 def output_columns(cfg, one_to_one=False):
-    """Ordered output column names for a radius table or the 1to1 table."""
+    """
+    Ordered output column names for a radius table or the 1to1 table.
+
+    The 1to1 order is the one documented in ``datamodel/<catalog>_dr4_1to1.txt``:
+    target, Gaia DR4, match information, contamination, ancillary.
+    """
     cols = ([cfg['id_col']] + cfg['other_id_cols']
             + [cfg['ra_col'], cfg['dec_col'], cfg['mag_col'],
                'nasa_planet_status']
             + (['catalog_epoch'] if cfg.get('fallback_epochs') else [])
-            + ['source_id', 'match_table', 'match_type', 'ra', 'dec', 'pmra', 'pmdec',
-               'parallax', 'ruwe',
+            + ['source_id', 'ra', 'dec', 'pmra', 'pmdec', 'parallax', 'ruwe',
                'phot_g_mean_mag', 'bp_rp']
-            + ['ang_dist', 'pm_corrected', 'mag_diff',
-               'n_gaia_1arcsec', 'n_gaia_4arcsec'])
+            + ['match_table', 'match_type', 'ang_dist', 'pm_corrected',
+               'mag_diff', 'n_gaia_1arcsec', 'n_gaia_4arcsec'])
     if one_to_one:
         cols += ['contamination_{0:g}arcsec'.format(r) for r in CONTAM_RADII]
-        cols += ['contested']
     else:
         cols += ['in_1to1']
     cols += (['non_single_star', 'nss_tables', 'nss_solution_types',
@@ -1771,7 +1797,8 @@ def add_all_source_matches(cone, targets, cfg, backend, upload):
     """
     ``cone`` (the gaia_source cone) with a ``match_table`` column, plus the
     all_source sources not in gaia_source around every target that still
-    has no match (at any of its epochs; see `assign_epochs`).
+    has no match (at any of its epochs; see `assign_epochs`). Targets dropped
+    as contested are not searched.
 
     Spurious candidates (`SPURIOUS_BIT`) are left out. This recovers stars
     DR4 left out of gaia_source, e.g. both members of some duplicate pairs.
