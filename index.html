@@ -365,7 +365,15 @@ the institutions participating in the <i>Gaia</i> Multilateral Agreement.</p>
 
     <!-- Tooltips on the data product summary tables -->
     <script>
-      $(function () { $('.flag-summary [data-toggle="tooltip"]').tooltip(); });
+      $(function () {
+        $('.flag-summary [data-toggle="tooltip"]').tooltip();
+        // Swap the Show/Hide label on the summary table buttons
+        $('.flag-summary .collapse').on('show.bs.collapse hide.bs.collapse', function (e) {
+          if (e.target !== this) return;
+          $('[data-target="#' + this.id + '"]').text(
+            (e.type === 'show' ? 'Hide' : 'Show') + ' summary table');
+        });
+      });
     </script>
 
   </body>

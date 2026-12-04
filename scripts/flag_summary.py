@@ -176,8 +176,7 @@ def render_html(summary, name, noun, csv_url):
          f'  <p class="mb-4"><button class="btn btn-primary flag-summary-toggle '
          f'collapsed" type="button" data-toggle="collapse" '
          f'data-target="#{pid}-body" aria-expanded="false" '
-         f'aria-controls="{pid}-body"><span class="when-collapsed">Show</span>'
-         f'<span class="when-expanded">Hide</span> summary table</button></p>',
+         f'aria-controls="{pid}-body">Show summary table</button></p>',
          f'  <div class="collapse" id="{pid}-body">',
          '  <ul class="nav nav-tabs justify-content-center" role="tablist">']
     for i, (key, title, _) in enumerate(SECTIONS):

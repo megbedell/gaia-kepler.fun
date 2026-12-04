@@ -440,11 +440,6 @@ header.masthead p {
   color: #495057;
 }
 
-.flag-summary-toggle.collapsed .when-expanded,
-.flag-summary-toggle:not(.collapsed) .when-collapsed {
-  display: none;
-}
-
 .flag-summary .collapse,
 .flag-summary .collapsing {
   margin-bottom: 1rem;
