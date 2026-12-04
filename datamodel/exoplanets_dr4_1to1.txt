@@ -1,0 +1,317 @@
+================================================================================
+exoplanets_dr4_1to1.fits  --  Confirmed exoplanets / Gaia DR4 one-to-one
+                              cross-match
+================================================================================
+
+Starting from the NASA Exoplanet Archive table of confirmed planets 
+(pscomppars): for each planet, gives the best Gaia DR4 match to its host 
+star and a summary of the Gaia observations available for it. Planets 
+where there is no clear one-to-one Gaia match to the host are not present 
+in this table.
+
+Match summary
+-------------
+* pscomppars positions (ra_nasa, dec_nasa) are mostly Gaia DR2-based and 
+  are taken to be at epoch J2015.5 (but see the fallback epoch below).
+* Gaia sources within 30 arcsec of each host are retrieved from
+  gaia_source; each Gaia position is moved from its reference epoch to
+  the catalog epoch (catalog_epoch) using its Gaia proper motion before 
+  the separation ang_dist is computed. Where the gaia_source proper 
+  motion is null, the all_source_astrometry proper motion is used for 
+  this correction.
+* The quality of a potential match is judged on the combination of 
+  ang_dist and mag_diff, the difference between Gaia G magnitude and 
+  the system V magnitude (sy_vmag). Red stars are much brighter in G 
+  than in V, so the magnitude window is widened by the G - V expected 
+  from the source's BP - RP colour (Riello et al. 2021, A&A 649, A3, 
+  Table C.2, with BP - RP clipped to -0.5..5.0).
+* A viable match is defined as having |ang_dist| <= 1 arcsec and 
+  -2 mag + min(G - V expected, 0) <= mag_diff <= 2 mag (just 
+  |mag_diff| <= 2 mag for sources without BP - RP). If only one viable 
+  match exists, it is adopted. This default mode of matching is denoted 
+  with match_type = magsep.
+* In the case that there are multiple viable match candidates and their 
+  separations are extremely similar (ang_dist values within 0.1 arcsec), 
+  the one whose mag_diff is closest to the G - V expected from its 
+  BP - RP is adopted.
+* If a host has no viable candidates based on the combination of 
+  brightness and separation criteria because either the sy_vmag or the 
+  Gaia source mag is missing so a magnitude check can't be done, then 
+  an extremely good separation match (ang_dist <= 0.01 arcsec) may be 
+  adopted instead. This is denoted with match_type = sep. (Hosts whose 
+  catalog position came from Gaia match to better than 5 mas.)
+* If no single source within 1 arcsec passes the magnitude check but two or 
+  more Gaia sources there have a combined G that does, then it is treated 
+  as a multiple star system unresolved in the catalog but resolved by 
+  Gaia. In this case, no one-to-one match is reported at all.
+* In the case of a blend unresolved in the catalog but resolved by Gaia 
+  where one Gaia source dominates the flux such that the magnitude check 
+  passes anyway for the primary, this match is reported as one-to-one; 
+  however, it may be caught and filtered out using the contamination 
+  columns as desired.
+* If multiple host stars have the same Gaia source as their best match, 
+  there is no clear one-to-one match and none of their planets are 
+  included in this table (however, their candidate matches can still be 
+  viewed in the separation-based match table).
+* Some pscomppars positions are at J2000 rather than Gaia-based. Hosts 
+  with no match at J2015.5 (other than hosts dropped as contested) are 
+  searched again out to 200 arcsec and retried with their position taken 
+  to be at J2000.0. The epoch used is reported in catalog_epoch.
+* Hosts that still have no gaia_source match are also matched against
+  all_source sources that are not in gaia_source (excluding spurious 
+  candidates, quality_flag bit 4); see match_table.
+* A few hosts have their match set by hand (match_type = manual), 
+  overriding the automatic match, at any separation:
+    HD 41004 A -> Gaia DR4 4794830231453653888 and
+    HD 41004 B -> Gaia DR4 4794830231453653891: a resolved pair with one 
+      pscomppars position and the system V for both; A is the G = 8.4 
+      primary, B the G = 11.6 companion 0.3 arcsec away (same parallax).
+    GJ 411 -> Gaia DR4 762815470562110464 and
+    G 268-110 -> Gaia DR4 2358022227591374336: pscomppars positions are 
+      at ~J1998 (catalog_epoch = 1998.0), not J2000.
+
+
+FITS header keywords
+--------------------
+CATALOG  : Target catalog key ('exoplanets')
+GAIA_DR  : Gaia release matched ('DR4')
+CAT_EPOC : Default epoch assumed for the catalog positions, Julian years 
+           (2015.5); see catalog_epoch for the epoch used for each row
+GAIA_EPO : Gaia reference epoch, Julian years (2017.5)
+
+Citation information
+--------------------
+Please follow citation/acknowledgement instructions for the NASA Exoplanet 
+Archive and Gaia DR4. Additionally, please use this acknowledgement 
+for the crossmatch: "This work made use of the gaia-kepler.fun crossmatch 
+database created by Megan Bedell."
+
+--------------------------------------------------------------------------------
+Target (NASA Exoplanet Archive pscomppars) columns
+--------------------------------------------------------------------------------
+
+pl_name : Planet name (string)
+    pscomppars hostname + pl_letter, lowercased with whitespace removed 
+    (e.g. 'hd7199b', 'kepler-257d'), as in earlier gaia-kepler.fun 
+    cross-matches. Unique within this table.
+
+hostname : Host star name (string)
+    pscomppars hostname (e.g. 'HD 7199'). Planets with the same hostname 
+    are matched as one star.
+
+tic_id : TESS Input Catalog identifier of the host (string)
+    As given in pscomppars (e.g. 'TIC 52121796'). Empty if none.
+
+gaia_dr3_id_nasa : Gaia DR3 designation of the host in pscomppars (string)
+    pscomppars gaia_dr3_id (e.g. 'Gaia DR3 4704957491028733824'). Not used 
+    in the match. Empty if none.
+
+gaia_dr2_id_nasa : Gaia DR2 designation of the host in pscomppars (string)
+    pscomppars gaia_dr2_id (e.g. 'Gaia DR2 4704957491028733824'). Not used 
+    in the match. Empty if none.
+
+ra_nasa : NASA Exoplanet Archive pscomppars right ascension (epoch J2015.5)
+          (double, Angle[deg])
+    Right ascension of the host from pscomppars. Taken to be at epoch 
+    catalog_epoch (J2015.5 for most rows).
+
+dec_nasa : NASA Exoplanet Archive pscomppars declination (epoch J2015.5)
+           (double, Angle[deg])
+    Declination of the host from pscomppars.
+
+sy_vmag : NASA Exoplanet Archive pscomppars magnitude (double, Magnitude[mag])
+    V (Johnson) magnitude of the system. Compared with the Gaia G
+    magnitude in the match (see mag_diff).
+
+nasa_planet_status : Planet status in the NASA Exoplanet Archive (string)
+    Always confirmed, since pscomppars lists confirmed planets only. 
+    Included for consistency with the Kepler and K2 tables.
+
+catalog_epoch : Epoch assumed for the catalog position when matching
+                (double, Time[Julian Year])
+      2015.5 : the default (Gaia DR2-based pscomppars position);
+      2000.0 : no match at J2015.5, matched with the position taken to 
+               be at J2000.0;
+      1998.0 : set by hand for a manual match (GJ 411, G 268-110).
+
+--------------------------------------------------------------------------------
+Gaia DR4 columns
+--------------------------------------------------------------------------------
+
+source_id : Gaia DR4 source identifier (long)
+    source_id of the adopted Gaia DR4 source.
+
+ra : Gaia DR4 right ascension at the DR4 reference epoch (J2017.5)
+     (double, Angle[deg])
+
+dec : Gaia DR4 declination at the DR4 reference epoch (J2017.5)
+      (double, Angle[deg])
+
+pmra : Gaia DR4 proper motion in right ascension (pmra * cos(dec))
+       (double, Angular Velocity[mas/yr])
+    As published in the source's table; null if the source has no
+    proper motion there (e.g. astrometry from a non-single-star solution).
+    The all_source_astrometry value used for the epoch correction in that
+    case is not stored here.
+
+pmdec : Gaia DR4 proper motion in declination
+        (double, Angular Velocity[mas/yr])
+    As for pmra.
+
+parallax : Gaia DR4 parallax (double, Angle[mas])
+
+ruwe : Gaia DR4 renormalised unit weight error (float)
+    Dimensionless.
+
+phot_g_mean_mag : Gaia DR4 G magnitude (float, Magnitude[mag])
+    For all_source matches, taken from all_source_photometry.
+
+bp_rp : Gaia DR4 BP - RP colour (float, Magnitude[mag])
+    For all_source matches, taken from all_source_photometry.
+	
+--------------------------------------------------------------------------------
+Match information columns
+--------------------------------------------------------------------------------
+	
+match_table : Gaia table the adopted source comes from (string)
+      gaia_source : the source is in gaia_source;
+      all_source  : the source is in all_source but not in gaia_source.
+                    all_source is searched only for targets with no
+                    gaia_source match, e.g. stars DR4 left out of
+                    gaia_source as the loser of a duplicate pair.
+
+match_type : How the source was adopted (string)
+      magsep : nearest source passing the separation and magnitude checks;
+      sep    : no magnitude to compare; adopted because it is within
+               0.01 arcsec of the target;
+      manual : set by hand for this host (see the match summary and the
+               manual_matches setting in dr4_match.py).
+
+ang_dist : Separation between target and Gaia source, with the Gaia position
+           moved to the catalog epoch (double, Angle[arcsec])
+    The Gaia position is propagated from ref_epoch (J2017.5) to
+    catalog_epoch along its proper motion (pmra/pmdec, or the
+    all_source_astrometry proper motion where those are null) and compared
+    with (ra_nasa, dec_nasa).
+    Sources with no proper motion are used at their DR4 position.
+
+pm_corrected : Gaia position was moved to the catalog epoch using its proper
+               motion (boolean)
+    False if no proper motion was available from gaia_source or
+    all_source_astrometry, in which case ang_dist uses the J2017.5 position.
+
+mag_diff : Gaia G minus catalog magnitude (double, Magnitude[mag])
+    phot_g_mean_mag - sy_vmag. The match requires mag_diff <= 2 mag and
+    mag_diff >= -2 mag + min(G - V expected from BP - RP, 0) (except for
+    match_type = sep or manual). NaN if either magnitude is missing.
+
+n_gaia_1arcsec : Number of gaia_source sources within 1 arcsec of the target
+                 (short)
+    Counted using the epoch-corrected separations (ang_dist). all_source
+    sources not in gaia_source are not counted.
+
+n_gaia_4arcsec : Number of gaia_source sources within 4 arcsec of the target
+                 (short)
+    As n_gaia_1arcsec, for a 4 arcsec radius (about one Kepler pixel; wider than
+    the 1 arcsec match radius).
+
+--------------------------------------------------------------------------------
+Contamination columns
+--------------------------------------------------------------------------------
+    contamination = 1 - F(matched source) / sum(F within radius)
+    with F = 10^(-0.4 G) from phot_g_mean_mag, in an aperture centered on the
+    pscomppars catalog position (as a photometric aperture would be), using the
+    epoch-corrected separations. Sources without G contribute no flux. NaN
+    if there is no flux in the aperture at all (e.g. the Gaia match is far
+    from the catalog position).
+
+contamination_1arcsec : Fraction of the G flux within 1 arcsec of the
+                        target that is not from the matched source (double)
+
+contamination_4arcsec : Fraction of the G flux within 4 arcsec of the
+                        target that is not from the matched source (double)
+
+contamination_20arcsec : Fraction of the G flux within 20 arcsec of the
+                         target that is not from the matched source (double)
+
+--------------------------------------------------------------------------------
+Ancillary DR4 data products of the matched source
+--------------------------------------------------------------------------------
+
+non_single_star : Bitmask: 1 astrometric, 2 spectroscopic, 4 eclipsing,
+                  8 resolved binary (short)
+    From all_source_flags; 0 if not set or not found.
+
+nss_tables : Non-single-star tables containing this source (string)
+    Comma-separated list, empty if none. Possible entries (table names with
+    the nss_ prefix removed): two_body_orbit, acceleration_astro,
+    multiple_orbits, non_linear_spectro, resolved_pair, vim_fl, masses,
+    multiplicity, optical_pair, two_body_orbit_supp, acceleration_astro_supp,
+    multiple_orbits_supp, resolved_pair_supp, masses_supp.
+
+nss_solution_types : Non-single-star solution types for this source (string)
+    Comma-separated list of the distinct solution_type values found in
+    nss_two_body_orbit, nss_acceleration_astro, nss_multiple_orbits,
+    nss_non_linear_spectro, nss_resolved_pair and nss_vim_fl. Empty if none.
+
+exoplanet_candidate_hrd_proba : Probability the companion is below 20 Jupiter
+                                masses (nss_masses ORBITAL_M1) (float)
+    From the nss_masses row with combination_method = ORBITAL_M1; NaN if
+    there is none.
+
+lowmass_candidate_hrd_proba : Probability the companion is below 80 Jupiter
+                              masses (nss_masses ORBITAL_M1) (float)
+    As exoplanet_candidate_hrd_proba.
+
+has_rvs_orbit : Source is in rvs_two_body_orbit (boolean)
+
+has_rvs : Mean RVS spectrum: 0 none, 1 S/N<1, 2 S/N<3.5, 3 S/N>=3.5 (byte)
+    From all_source_flags; 0 if not found.
+
+has_epoch_rvs : Epoch RVS spectra: 0 none, 1 very weak, 2 weak (epoch RVs),
+                3 moderate/strong (epoch RVs and vbroad) (byte)
+    From all_source_flags; 0 if not found.
+
+has_epoch_rv : Epoch radial velocities available (boolean)
+
+has_xp : Mean BP/RP spectrum available (boolean)
+
+has_epoch_xp : Epoch BP/RP spectra available (boolean)
+
+has_epoch_photometry : Epoch photometry available (boolean)
+
+has_epoch_astrometry : Epoch astrometry available (boolean)
+
+has_epoch_image : Epoch images available (boolean)
+
+has_residual_image : Reconstructed 2D image data available (boolean)
+
+has_mcmc_gspphot : GSP-Phot MCMC samples available (boolean)
+
+    (The has_* flags above, except has_rvs_orbit, come from
+    all_source_flags and are false if the source is not found there.)
+
+ap_tables : Astrophysical-parameter tables (ap_*) containing this source
+            (string)
+    Comma-separated list from the all_source_flags in_ap_* flags, empty if
+    none. Possible entries: class, class_ir, xp, xp_supp, rvs, chem,
+    emission, hot, rvs_epoch, xp_epoch.
+
+has_vari : Source is in vari_summary (boolean)
+
+vari_tables : Variability tables (vari_*) containing this source (string)
+    Comma-separated list, empty if none. Possible entries: agn, cepheid,
+    compact_companion, eclipsing_binary, flaring_star, long_period_variable,
+    microlensing, planetary_transit, pms_oscillator, rotation_modulation,
+    rrlyrae, short_timescale, yso, classifier_result. All but
+    long_period_variable come from the vari_summary in_vari_* flags;
+    long_period_variable from a lookup in vari_long_period_variable.
+
+gaia_planet_status : Planet status from the Gaia DR4 Performance Verification
+                     gaia_exoplanet_candidates table (string)
+    One of, best first, taking the best over the source's rows:
+      confirmed     : gaia_confirmed_id is set (whatever comments holds);
+      candidate     : any other row not marked as a false positive;
+      falsepositive : comments is REJECTED or SPURIOUS;
+      none          : not in the table, or a planet already known
+                      (known_system set) that Gaia did not confirm.
