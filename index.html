@@ -1,3 +1,6 @@
+---
+layout: null
+---
 <!DOCTYPE html>
 <html lang="en">
 
@@ -147,6 +150,7 @@
 		<p class="mb-4">
 			This is a cross-match with the NASA Exoplanet Archive <code>q1_q17_dr25_stellar</code> catalog consisting of all stellar targets with long-cadence observations from <i>Kepler</i>. Download the documentation for a full description of the table columns.
 		</p>
+		{% include kepler_flag_summary.html %}
         </div>
       </div>
   	</div>
@@ -172,6 +176,7 @@
 		<p class="mb-4">
 			This is a cross-match with the NASA Exoplanet Archive <code>k2targets</code> catalog consisting of all targets observe with aperture photometry in <i>K2</i>; see <a href='https://exoplanetarchive.ipac.caltech.edu/docs/API_k2_columns.html'>here</a> for detailed descriptions of the EPIC data columns. Download the documentation for a full description of the table columns.
 		</p>
+		{% include k2_flag_summary.html %}
         </div>
       </div>
   	</div>
@@ -198,6 +203,7 @@
 		<p class="mb-4">
 			This is a cross-match with the NASA Exoplanet Archive <code>pscomppars</code> catalog consisting of all confirmed exoplanets, minus the Gaia-discovered ones; see <a href='https://exoplanetarchive.ipac.caltech.edu/docs/API_PS_columns.html'>here</a> for detailed descriptions of the EPIC data columns. Download the documentation for a full description of the table columns.
 		</p>
+		{% include exoplanets_flag_summary.html %}
         </div>
       </div>
   	</div>
@@ -356,6 +362,11 @@ the institutions participating in the <i>Gaia</i> Multilateral Agreement.</p>
 
     <!-- Custom scripts for this template -->
     <script src="js/creative.min.js"></script>
+
+    <!-- Tooltips on the data product summary tables -->
+    <script>
+      $(function () { $('.flag-summary [data-toggle="tooltip"]').tooltip(); });
+    </script>
 
   </body>
 
