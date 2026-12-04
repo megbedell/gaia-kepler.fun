@@ -169,11 +169,11 @@ def render_html(summary, name, noun, csv_url):
     has_status = len(groups) > 1
     pid = f"{name}-flag-summary"
     L = [f'<div class="flag-summary" id="{pid}">',
-         '  <p class="mb-4"><b>WHAT\'S AVAILABLE:</b></p>',
-         f'  <p class="mb-4">Number of one-to-one matched {noun} with each '
+         '  <h3 class="subhead">What\'s available</h3>',
+         f'  <p>Number of one-to-one matched {noun} with each '
          f'<i>Gaia</i> DR4 data product and flag: '
-         f'<a href="{csv_url}">CSV</a></p>',
-         f'  <p class="mb-4"><button class="btn btn-primary flag-summary-toggle '
+         f'<a class="btn btn-pill btn-csv" href="{csv_url}">CSV</a></p>',
+         f'  <p><button class="btn btn-pill flag-summary-toggle '
          f'collapsed" type="button" data-toggle="collapse" '
          f'data-target="#{pid}-body" aria-expanded="false" '
          f'aria-controls="{pid}-body">Show summary table</button></p>',
